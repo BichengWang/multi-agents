@@ -1,5 +1,6 @@
 # Fields of the arXiv submission form, from docs/paper/index.md and docs/paper/paper.pdf.
 # Written by docs/paper/arxiv/build.py; do not edit by hand.
+# paper.pdf (sha256 aa9ff953205bd10edb6a0d234535e989fb45c9f9aa251311b13aae3698e6b359) was compiled from main.tex and figures/*.pdf (sha256 0b187f83924f9f4700a711834ad2c6948c31f4096a7dde0f1f4ca4cb822a790d).
 
 Title: Measuring Coding-Agent Teams Against One Agent: Lessons from a 48-Task Pilot
 

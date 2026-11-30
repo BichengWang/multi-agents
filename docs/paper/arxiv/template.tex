@@ -20,11 +20,12 @@
 % letters, the en dash and the section sign itself; build.py fails on any other character
 % that is not listed here. The superscripts share one form, so "10⁻¹⁵" sets evenly.
 \usepackage{newunicodechar}
+\usepackage{upgreek} % upright psi, like the roman g and n beside it
 \newunicodechar{−}{\textminus}
 \newunicodechar{≤}{\ensuremath{\leq}}
 \newunicodechar{×}{\texttimes}
 \newunicodechar{÷}{\textdiv}
-\newunicodechar{ψ}{\ensuremath{\psi}}
+\newunicodechar{ψ}{\ensuremath{\uppsi}}
 \newunicodechar{·}{\textperiodcentered}
 \newunicodechar{…}{\textellipsis}
 \newunicodechar{¹}{\textsuperscript{1}}
@@ -91,10 +92,11 @@
 \newcolumntype{P}[1]{>{\raggedright\arraybackslash\hspace{0pt}}p{#1}}
 \newcolumntype{R}[1]{>{\raggedleft\arraybackslash\hspace{0pt}}p{#1}}
 
-% Inline code: break points after a separator, every 8 characters of a long hex string,
-% (much costlier) after "_" or "-" inside a name, and, only when nothing else fits, after a
-% "-" inside a command-line flag; spaces stretch a little (a typewriter space does not), so
-% that a line holding mostly code can still be justified.
+% Inline code: break points after a separator, before a "." (so that no line ends with one),
+% every 8 characters of a long hex string, (much costlier) after "_" or "-" inside a name,
+% and, only when nothing else fits, after a "-" inside a command-line flag; spaces stretch a
+% little (a typewriter space does not), so that a line holding mostly code can still be
+% justified.
 \newcommand{\codebrk}{\penalty50\relax}
 \newcommand{\codebrkh}{\penalty100\relax}
 \newcommand{\codebrkx}{\penalty500\relax}

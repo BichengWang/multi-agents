@@ -1,13 +1,16 @@
 """Build the arXiv version of the workshop paper from its Markdown page, docs/paper/index.md.
 
-The Markdown page is the only source: this script converts it, so the two versions cannot drift.
+The Markdown page is the only source: this script converts it, and --check fails when main.tex,
+metadata.txt, a figure PDF or paper.pdf no longer follows from it.
 
 Outputs:
     docs/paper/arxiv/main.tex                  LaTeX source (pandoc with filter.lua and template.tex)
     docs/paper/arxiv/figures/*.pdf             docs/paper/figures/*.svg converted with cairosvg
     docs/paper/arxiv/figures/manifest.txt      sha256 of each figure's SVG source and of its PDF
     docs/paper/arxiv/metadata.txt              title, authors, abstract (ASCII) and comments for
-                                               the arXiv submission form
+                                               the arXiv submission form, and the sha256 of
+                                               paper.pdf and of the main.tex and figure PDFs it
+                                               was compiled from
     docs/paper/paper.pdf                       the typeset paper (two pdflatex runs)
     PATH, with --tarball PATH only             main.tex and figures/*.pdf, the files arXiv compiles,
                                                as a .tar.gz; PATH must be outside the repository
@@ -19,7 +22,9 @@ Usage, from the repository root:
                                                    the same, and write the arXiv tarball to PATH
     python3 -B docs/paper/arxiv/build.py --check   regenerate main.tex and metadata.txt in memory and
                                                    compare them with the files on disk, check each
-                                                   figure PDF against its SVG; writes nothing,
+                                                   figure PDF against its SVG and paper.pdf against
+                                                   the main.tex and figure PDFs it was compiled from
+                                                   (sha256 in metadata.txt); writes nothing,
                                                    exits 1 on any difference
 
 Requirements:
@@ -31,16 +36,21 @@ Requirements:
             python3 -B docs/paper/arxiv/build.py
         Without cairosvg the build reuses figure PDFs whose manifest matches the current SVGs;
     pdflatex (PDFLATEX or PATH) with the packages that template.tex loads, all in TeX Live 2023,
-        for the PDF only; without it paper.pdf is not rebuilt and metadata.txt counts its pages.
+        for the PDF; the committed paper.pdf is the TeX Live 2025 build, which arXiv uses by
+        default. Without pdflatex the build stops before writing main.tex, paper.pdf and
+        metadata.txt, unless main.tex and the figure PDFs are those paper.pdf was compiled from.
 
 Every output is reproducible: SOURCE_DATE_EPOCH (pdflatex) and the figure PDFs' creation date
 (cairo) are the first day of the month in the author line, and the tarball's entries carry it too.
 
 Checks that fail the build: a fenced code block that is not byte-identical in main.tex; citation
 markers that differ from index.md's in count or order, a reference never cited, a bracketed number
-left unconverted; a non-ASCII character that neither template.tex nor LaTeX maps; a pinned link to a path
-missing at the pinned commit (when git is available); a figure or table count that differs; any
-LaTeX error, undefined reference or citation, missing file, or unmapped or missing character.
+left unconverted; "--" outside code (an en dash in the PDF, two hyphens on the site); a non-ASCII
+character that neither template.tex nor LaTeX maps; a pinned link to a path missing at the pinned
+commit, or to a file of docs/paper/ changed since (when git is available); PIN or CODE_PIN not
+named in index.md as inline code; a figure or table count that differs; an SVG in
+docs/paper/figures/ that main.tex does not include, or an included figure without one; any LaTeX
+error, undefined reference or citation, missing file, or unmapped or missing character.
 Overfull and underfull boxes and other LaTeX warnings are printed, not fatal.
 """
 
@@ -269,6 +279,19 @@ def check_tex(md: str, tex: str) -> None:
     if leftover:
         problems.append("bracketed numbers left in main.tex: " + ", ".join(leftover))
 
+    # "--" outside code, HTML tags and autolinks, but for table and horizontal rules: pandoc's
+    # smart extension prints an en dash where the site prints the two hyphens; the line number
+    # and the excerpt find it in a long one-line paragraph
+    lines = prose(md).split("\n")
+    for n, line in enumerate(lines, 1):
+        line = re.sub(r"<[A-Za-z/!][^<>\n]*>", " ", line)
+        # a table's rule is the line after its header row, so a body row of dashes is still prose
+        rule = n > 1 and "|" in lines[n - 2] and (n < 3 or "|" not in lines[n - 3])
+        if "--" in line and not (rule and re.fullmatch(r"[\s:|-]*\|[\s:|-]*", line) or re.fullmatch(r"\s*-{3,}\s*", line)):
+            i = line.index("--")
+            near = line[max(i - 30, 0):i + 32]
+            problems.append(f'index.md:{n}: "--" outside code, an en dash in the PDF (a flag belongs in code): "{near}"')
+
     # characters: every non-ASCII character is mapped in the template or by LaTeX itself
     mapped = set(re.findall(r"\\newunicodechar\{(.)\}", TEMPLATE.read_text(encoding="utf-8"))) | KERNEL_CHARS
     for name, text in (("index.md", md), ("main.tex", tex[preamble_end:])):
@@ -285,8 +308,14 @@ def check_tex(md: str, tex: str) -> None:
     tex_figures = re.findall(r"\\caption\*\{\\textbf\{Figure ([A-Z]?\d+)\.\}", tex)
     if md_figures != tex_figures or len(md_figures) != tex.count("\\begin{figure}"):
         problems.append(f"figures: {len(md_figures)} in index.md, {len(tex_figures)} in main.tex")
+    # one included figure per SVG: the tarball ships every SVG's PDF, and only pdflatex sees a typo
+    included = sorted(set(re.findall(r"\\includegraphics(?:\[[^\]]*\])?\{figures/([^}]+)\.pdf\}", body)))
+    svgs = sorted(svg.stem for svg in FIG_SRC.glob("*.svg"))
+    if included != svgs:
+        problems.append(f"figure files: main.tex includes {', '.join(included)}; {rel(FIG_SRC)} has {', '.join(svgs)}")
 
-    # pinned links name paths that exist at the pinned commit (checked when git has the commit)
+    # pinned links name paths that exist at the pinned commit, and files of docs/paper/ as they are
+    # now (checked when git has the commit)
     git = shutil.which("git")
     pins = "|".join(re.escape(p) for p in (PIN, CODE_PIN))
     pinned = sorted(set(re.findall(r"%s/(blob|tree)/(%s)/([^}#]+)" % (re.escape(REPO_URL), pins), tex)))
@@ -304,6 +333,20 @@ def check_tex(md: str, tex: str) -> None:
                 problems.append(f"pinned link to {path}: not in commit {pin}")
             elif proc.stdout.strip() != kind:
                 problems.append(f"pinned link to {path}: a {proc.stdout.strip()}, linked as {kind}")
+            elif kind == "blob" and path.startswith(rel(PAPER) + "/"):
+                # the PDF sends readers to the file as it was at the pin, not to an edit made since
+                at_pin = subprocess.run([git, "rev-parse", f"{pin}:{path}"], cwd=ROOT, capture_output=True, text=True)
+                now = subprocess.run([git, "hash-object", "--", path], cwd=ROOT, capture_output=True, text=True)
+                if at_pin.stdout.strip() != now.stdout.strip():
+                    problems.append(
+                        f"pinned link to {path}: the file differs from its version at {pin}, which the PDF links to; "
+                        "merge the change to main first, then move PIN and the commit index.md names to the merged commit"
+                    )
+
+    # index.md names both commits as inline code: moving PIN or CODE_PIN fails until it names the new one
+    for commit in (PIN, CODE_PIN):
+        if f"`{commit}`" not in md:
+            problems.append(f"index.md does not name `{commit}`, a commit the PDF's links are pinned to")
 
     if problems:
         raise BuildError("main.tex does not match index.md:\n  " + "\n  ".join(problems))
@@ -492,7 +535,16 @@ def compile_pdf(pdflatex: str, tex: str, epoch: int) -> bytes:
 # metadata.txt and the tarball
 
 
-def metadata(md: str, tex: str, pages: int) -> str:
+def compiled_from(tex: str) -> str:
+    """sha256 of what pdflatex reads: main.tex, then each figure PDF with its name."""
+    h = hashlib.sha256(tex.encode("utf-8"))
+    for p in sorted(FIG_OUT.glob("*.pdf")):
+        h.update(b"\0" + p.name.encode("utf-8") + b"\0" + p.read_bytes())
+    return h.hexdigest()
+
+
+def metadata(md: str, tex: str, pdf: bytes) -> str:
+    pages = page_count(pdf)
     info = front(md)
     abstract = section(md, "Abstract")
     if "\n\n" in abstract:
@@ -514,7 +566,8 @@ def metadata(md: str, tex: str, pages: int) -> str:
     )
     return (
         "# Fields of the arXiv submission form, from docs/paper/index.md and docs/paper/paper.pdf.\n"
-        "# Written by docs/paper/arxiv/build.py; do not edit by hand.\n\n"
+        "# Written by docs/paper/arxiv/build.py; do not edit by hand.\n"
+        f"# paper.pdf (sha256 {sha256(pdf)}) was compiled from main.tex and figures/*.pdf (sha256 {compiled_from(tex)}).\n\n"
         f"Title: {info['title']}\n\n"
         f"Authors: {info['author']}\n\n"
         f"Abstract:\n{abstract}\n\n"
@@ -527,7 +580,8 @@ def write_tarball(tex: str, epoch: int, tarball: Path) -> None:
     members += [(f"figures/{p.name}", p.read_bytes()) for p in sorted(FIG_OUT.glob("*.pdf"))]
     tarball.parent.mkdir(parents=True, exist_ok=True)
     buf = io.BytesIO()
-    with gzip.GzipFile(filename="", mode="wb", fileobj=buf, mtime=epoch) as gz:
+    # the level is explicit: its default is 9 before Python 3.15 and 6 from it, so the bytes differ
+    with gzip.GzipFile(filename="", mode="wb", fileobj=buf, mtime=epoch, compresslevel=9) as gz:
         with tarfile.open(fileobj=gz, mode="w", format=tarfile.USTAR_FORMAT) as tar:
             for name, data in members:
                 info = tarfile.TarInfo(name)
@@ -552,22 +606,26 @@ def tarball_path(arg: str) -> Path:
 def build(tarball: Path | None) -> int:
     md = SOURCE.read_text(encoding="utf-8")
     tex, _ = render_tex(md)
-    MAIN_TEX.write_text(tex, encoding="utf-8")
-    print(f"main.tex: {rel(MAIN_TEX)} ({len(tex):,} characters)")
     epoch = source_date_epoch(md)
     convert_figures(epoch)
+    # main.tex, paper.pdf and metadata.txt are written together, after a successful compile, so
+    # that the sha256 record in metadata.txt names what paper.pdf was compiled from
     pdflatex = find_pdflatex()
     if pdflatex:
         pdf = compile_pdf(pdflatex, tex, epoch)
-        PDF.write_bytes(pdf)
-        pages = page_count(pdf)
-        print(f"pdf: {rel(PDF)} ({pages} pages, {len(pdf):,} bytes)")
-    elif PDF.exists():
-        pages = page_count(PDF.read_bytes())
-        print(f"warning: pdflatex not found (set PDFLATEX); {rel(PDF)} not rebuilt, its {pages} pages go into metadata", file=sys.stderr)
+    elif PDF.exists() and METADATA.exists() and METADATA.read_text(encoding="utf-8") == metadata(md, tex, PDF.read_bytes()):
+        pdf = PDF.read_bytes()
+        print(f"warning: pdflatex not found (set PDFLATEX); main.tex and the figures are unchanged, {rel(PDF)} kept", file=sys.stderr)
     else:
-        raise BuildError("pdflatex not found (set PDFLATEX or put it on PATH) and no paper.pdf to count pages from")
-    METADATA.write_text(metadata(md, tex, pages), encoding="utf-8")
+        raise BuildError(
+            "pdflatex not found (set PDFLATEX or put it on PATH), and main.tex or a figure PDF is not what "
+            f"{rel(PDF)} was compiled from; main.tex, paper.pdf and metadata.txt not written"
+        )
+    MAIN_TEX.write_text(tex, encoding="utf-8")
+    print(f"main.tex: {rel(MAIN_TEX)} ({len(tex):,} characters)")
+    PDF.write_bytes(pdf)
+    print(f"pdf: {rel(PDF)} ({page_count(pdf)} pages, {len(pdf):,} bytes)")
+    METADATA.write_text(metadata(md, tex, pdf), encoding="utf-8")
     print(f"metadata: {rel(METADATA)}")
     if tarball is not None:
         write_tarball(tex, epoch, tarball)
@@ -587,9 +645,14 @@ def check() -> int:
         problems.append(f"{rel(MAIN_TEX)} differs from a fresh conversion of {rel(SOURCE)}")
     problems += manifest_problems()
     if PDF.exists():
-        meta = metadata(md, tex, page_count(PDF.read_bytes()))
+        # the record hashes main.tex as it is on disk, compared above, so that another pandoc
+        # version still only warns
+        meta = metadata(md, on_disk, PDF.read_bytes())
         if not METADATA.exists() or METADATA.read_text(encoding="utf-8") != meta:
-            problems.append(f"{rel(METADATA)} differs from the one index.md and paper.pdf give")
+            problems.append(
+                f"{rel(METADATA)} differs from the one index.md and paper.pdf give, or {rel(PDF)} was not "
+                f"compiled from {rel(MAIN_TEX)} and the figure PDFs"
+            )
     else:
         problems.append(f"{rel(PDF)} is missing")
     for p in problems:
