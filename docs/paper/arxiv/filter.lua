@@ -50,7 +50,8 @@ local function chars_of(text)
 end
 
 ---------------------------------------------------------------------------------------------
--- Inline code: \texttt with break points after separators and inside long hex strings.
+-- Inline code: \texttt with break points after separators, before a ".", and inside long hex
+-- strings.
 
 local TT_ESCAPE = {
   ['\\'] = '\\textbackslash{}', ['{'] = '\\{', ['}'] = '\\}', ['$'] = '\\$', ['&'] = '\\&',
@@ -60,13 +61,13 @@ local TT_ESCAPE = {
 }
 -- break after these: freely, or (costlier) inside a name
 local BREAK_AFTER = {
-  ['/'] = '\\codebrk{}', ['.'] = '\\codebrk{}', [':'] = '\\codebrk{}', [','] = '\\codebrk{}',
+  ['/'] = '\\codebrk{}', [':'] = '\\codebrk{}', [','] = '\\codebrk{}',
   ['='] = '\\codebrk{}', ['+'] = '\\codebrk{}', ['@'] = '\\codebrk{}', [';'] = '\\codebrk{}',
   [')'] = '\\codebrk{}', ['>'] = '\\codebrk{}', ['('] = '\\codebrk{}',
   ['_'] = '\\codebrkx{}', ['-'] = '\\codebrkx{}',
 }
 local CODE_INFO = {} -- LaTeX of a code span -> { chars = n, longest = longest unbreakable run }
-local TEXT_OF = {} -- LaTeX of a citation or of a path's link text -> the text it prints
+local TEXT_OF = {} -- LaTeX of a code span, a citation or a path's link text -> the text it prints
 -- a name shorter than this ("problem_statement") does not break after "_"
 local NAME_BREAK_CHARS = 20
 
@@ -118,14 +119,19 @@ local function code_latex(text)
       out[#out + 1] = '\\codesp{}'
       longest, seg = math.max(longest, seg), 0
     else
+      local nxt, prev = cs[k + 1], cs[k - 1]
+      local inner = n >= 12 and k >= 3 and k <= n - 3 and nxt ~= nil and nxt ~= ' '
+      if inner and c == '.' and is_alnum(prev) and nxt:match('%a') ~= nil then
+        -- before a ".", so that no line ends with one that reads as a full stop
+        out[#out + 1] = '\\codebrk{}'
+        longest, seg = math.max(longest, seg), 0
+      end
       out[#out + 1] = TT_ESCAPE[c] or c
       seg = seg + 1
-      local nxt, prev = cs[k + 1], cs[k - 1]
-      if n >= 12 and k >= 3 and k <= n - 3 and nxt ~= nil and nxt ~= ' ' then
+      if inner then
         local sep = BREAK_AFTER[c] and (is_alnum(nxt) or nxt == '(' or nxt == '<')
           and (c ~= '-' or is_alnum(prev))
           and (c ~= '_' or name_len[k] >= NAME_BREAK_CHARS)
-          and (c ~= '.' or nxt:match('%a') ~= nil)
         if sep then
           -- a command-line flag breaks at the space before it; after one of its own "-" only
           -- when nothing else fits the line
@@ -140,6 +146,7 @@ local function code_latex(text)
   end
   local latex = '\\texttt{' .. table.concat(out) .. '}'
   CODE_INFO[latex] = { chars = n, longest = math.max(longest, seg) }
+  TEXT_OF[latex] = text
   return pandoc.RawInline('latex', latex)
 end
 
@@ -192,6 +199,30 @@ local function cite_inlines(inls)
       out:insert(el)
       i = i + 1
     end
+  end
+  return out
+end
+
+---------------------------------------------------------------------------------------------
+-- Ties, as in hand-written LaTeX: a citation stays on the line of the word before it (not in a
+-- narrow table cell), a label with "Table", "Figure", "Appendix" or "class", and "et al." with
+-- itself. Pandoc writes the no-break space as "~".
+
+local LABEL_WORDS = { Table = true, Tables = true, Figure = true, Figures = true, Appendix = true,
+  class = true, classes = true }
+
+local function tie_inlines(inls, cite)
+  local out = List()
+  for k, el in ipairs(inls) do
+    local prev, nxt = inls[k - 1], inls[k + 1]
+    local tie = el.t == 'Space' and prev ~= nil and nxt ~= nil and (
+      (cite and nxt.t == 'RawInline' and nxt.text:match('^\\cite{') ~= nil)
+      -- not a caption's own label ("Table 1.", "Figure A2."), which the converter reads
+      or (prev.t == 'Str' and LABEL_WORDS[prev.text:match('^%(?(%a+)$') or ''] and nxt.t == 'Str'
+        and not nxt.text:match('^%u?%d+%.$')
+        and (nxt.text:match('^%u?%d') ~= nil or nxt.text:match('^%u%f[%W]') ~= nil))
+      or (prev.t == 'Str' and prev.text == 'et' and nxt.t == 'Str' and nxt.text:match('^al%.') ~= nil))
+    out:insert(tie and pandoc.Str('\u{A0}') or el)
   end
   return out
 end
@@ -342,17 +373,22 @@ local NATURAL_SLACK = 1.1
 
 -- Per-table settings, by label: size, tabcolsep (pt), breakable, column weights that replace
 -- the computed widths (so that a value or a task id stays on one line), and a separator after
--- which every body cell starts a new line (so that a cell's values line up across a row).
+-- which every body cell starts a new line (so that a cell's values line up across a row). head
+-- is the text of the table's first header cell (inline code without its backquotes): a table
+-- whose first header cell differs fails, so that renumbering cannot give a table the settings
+-- of one with another first header cell. spaced = false keeps single-line rows tight where the
+-- estimate wrongly expects a wrap.
 local TUNE = {
-  ['1'] = { weights = { 34, 22, 22, 22 }, sep = 5, breakable = false },
-  ['3'] = { weights = { 11, 52, 15, 22 } },
-  ['4'] = { weights = { 17, 30, 34, 19 } },
-  B1 = { newline = '; ', breakable = false },
-  C2 = { weights = { 37.5, 6.5, 56 } },
-  F2 = { weights = { 21, 12, 16, 51 } },
-  G1 = { weights = { 12, 19, 17, 24, 28 } },
-  H1 = { weights = { 15, 13, 55, 17 } },
-  I1 = { weights = { 27, 32, 41 } },
+  ['1'] = { head = 'Quantity', weights = { 34, 22, 22, 22 }, sep = 5, breakable = false },
+  ['3'] = { head = 'True gain', weights = { 11, 52, 15, 22 } },
+  ['4'] = { head = 'Property', weights = { 17, 30, 34, 19 } },
+  B1 = { head = 'Task set', newline = '; ', breakable = false },
+  C2 = { head = 'Task', weights = { 37.5, 6.5, 56 } },
+  D2 = { head = '', spaced = false },
+  F2 = { head = 'Task (class)', weights = { 22.5, 12, 18.5, 47 } },
+  G1 = { head = 'Study', weights = { 12, 19, 17, 24, 28 } },
+  H1 = { head = 'When', weights = { 15, 13, 55, 17 } },
+  I1 = { head = 'Where (introduced)', weights = { 27, 32, 41 } },
 }
 
 local function plan_table(caption_para, tbl, in_appendix, after_heading)
@@ -381,6 +417,19 @@ local function plan_table(caption_para, tbl, in_appendix, after_heading)
     return cells
   end
   local head_cells = row_cells(head)
+  if TUNE[label] then
+    -- as printed: by now inline code and citation markers are raw LaTeX, which stringify drops
+    local found = stringify(pandoc.Inlines(head_cells[1]):walk({ RawInline = function(el)
+      return pandoc.Str(TEXT_OF[el.text] or '')
+    end }))
+    if found ~= tune.head then
+      fail('Table ' .. label .. ': its first header cell is "' .. found .. '", its TUNE entry expects "'
+        .. tostring(tune.head) .. '"')
+    end
+  end
+  if tune.weights and #tune.weights ~= ncol then
+    fail('Table ' .. label .. ': ' .. ncol .. ' columns, its TUNE entry has ' .. #tune.weights .. ' weights')
+  end
   local body = List()
   for _, row in ipairs(rows) do
     body:insert(row_cells(row))
@@ -482,6 +531,9 @@ local function plan_table(caption_para, tbl, in_appendix, after_heading)
     total_lines = total_lines + l
   end
   local spaced = total_lines > #body
+  if tune.spaced ~= nil then
+    spaced = tune.spaced
+  end
   local head_lines = lines(head_cells, true)
   local cap = measure(caption_para.content, false)
   local cap_lines = math.ceil(cap.total * CAPTION.pt / LINEWIDTH * 1.03)
@@ -512,9 +564,10 @@ local function plan_table(caption_para, tbl, in_appendix, after_heading)
   }
 end
 
--- in a table cell, a range ("−2.7 to +10.9") and "post hoc" stay on one line
+-- in a table cell, a range ("−2.7 to +10.9"), a count ("2 of 39") and "post hoc" stay on one line
 local function tie_cell(s)
   s = s:gsub('(%d) to (%S)', '%1~to~%2')
+  s = s:gsub('(%d) of (%d)', '%1~of~%2')
   s = s:gsub('post hoc', 'post~hoc')
   return s
 end
@@ -528,7 +581,8 @@ local function render_table(p)
   local colspec = '@{}' .. table.concat(spec, '') .. '@{}'
   local head = List()
   for _, inls in ipairs(p.head) do
-    local s = inlines_latex(inls)
+    -- a header's closing one-word parenthesis stays with the word before it ("judge (chosen)")
+    local s = tie_cell(inlines_latex(inls)):gsub(' (%(%w+%))$', '~%1')
     head:insert(s ~= '' and ('\\textbf{' .. s .. '}') or '')
   end
   local head_row = table.concat(head, ' & ') .. ' \\\\'
@@ -625,7 +679,7 @@ local function html_strong(inls)
 end
 
 local function figure_latex(blocks, i)
-  local src, caption, in_caption = nil, nil, false
+  local src, alt, caption, in_caption = nil, nil, nil, false
   local j = i + 1
   while true do
     local b = blocks[j]
@@ -648,9 +702,14 @@ local function figure_latex(blocks, i)
       end
       caption = html_strong(b.content)
     elseif (b.t == 'Plain' or b.t == 'Para') and #b.content == 1 and b.content[1].t == 'RawInline' then
-      src = b.content[1].text:match('^<img src="([^"]+)"')
+      src, alt = b.content[1].text:match('^<img src="([^"]+)" alt="([^"]*)"')
       if not src then
         fail('unexpected figure content: ' .. b.content[1].text)
+      end
+      -- the alt text goes into \includegraphics's options as it is: no LaTeX special character,
+      -- and no "]", which would end the options for build.py's check of the figure files
+      if alt == '' or alt:find('[\\{}%%#&~^$_%]]') then
+        fail('figure alt text empty or not plain text: ' .. src)
       end
     else
       fail('unexpected block in a figure: ' .. b.t)
@@ -670,7 +729,7 @@ local function figure_latex(blocks, i)
   local latex = table.concat({
     '\\begin{figure}[htbp]',
     '\\centering',
-    '\\includegraphics[width=\\linewidth]{figures/' .. name .. '.pdf}',
+    '\\includegraphics[width=\\linewidth,alt={' .. alt .. '}]{figures/' .. name .. '.pdf}',
     '\\caption*{' .. inlines_latex(caption) .. '}',
     '\\end{figure}',
   }, '\n')
@@ -950,7 +1009,15 @@ local function structure(doc)
           .. table.concat(items, '\n') .. '\n\\end{thebibliography}\n\\endgroup'))
         i = i + 2
       else
-        local heading = command .. '{' .. inlines_latex(title) .. '}'
+        -- a heading that wraps keeps its last two words together, so none stands alone
+        local tied = title:clone()
+        for k = #tied, 1, -1 do
+          if tied[k].t == 'Space' then
+            tied[k] = pandoc.Str('\u{A0}')
+            break
+          end
+        end
+        local heading = command .. '{' .. inlines_latex(tied) .. '}'
         if command == '\\section*' then
           heading = heading .. '\n\\phantomsection\\addcontentsline{toc}{section}{' .. inlines_latex(title) .. '}'
         end
@@ -1049,6 +1116,13 @@ function Pandoc(doc)
     Link = pin_link,
   })
   doc = doc:walk({ Inlines = cite_inlines })
+  -- headings keep plain spaces: structure() reads their numbers and appendix letters
+  doc.blocks = doc.blocks:map(function(b)
+    if b.t == 'Header' then
+      return b
+    end
+    return b:walk({ Inlines = function(inls) return tie_inlines(inls, b.t ~= 'Table') end })
+  end)
   doc = structure(doc)
   leftovers(doc)
   return doc
