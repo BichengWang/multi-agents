@@ -23,7 +23,9 @@ in a Coding-Agent Team Evaluation}
 Can a coding team move ahead of one session without gaining a single new
 head-to-head win? On 48 SWE-bench-Live MultiLang issues, requiring submitted
 patches to apply cleanly gave a coder--reviewer team three wins and four losses
-against solo. Scoring the same patches by the hidden tests alone turned four
+against solo. In a replay of all 49 submissions with rejected hunks, edits
+to the affected paths applied on the base revision in every case and conflicted
+after the hidden test patch in every case. Scoring the same patches by the hidden tests alone turned four
 losses and one win into ties. The two surviving wins came from the same
 repository, and the reviewer accepted the first patch on both. The test-only totals were 27 for solo,
 29 for review and 28 for a judged best of three, which also moved ahead of solo. At fixed token prices,
@@ -127,16 +129,21 @@ also touched by the hidden patch. That test failed. Omitting the one repository
 that supplied both wins leaves differences of 0.0 and $-2.6$ points.
 
 \paragraph{Why the sign flips.}
-The hidden test patch and a submitted patch can edit the same file. The grader
-may then reject a hunk even when the applied source change passes the tests.
-Matching the first published archive to the revised one confirmed identical
-patch text, start time and parsed test report for every final submission.
-For the 49 submissions with rejected hunks, all rejections were in files touched by
-the hidden patch. On 28 submissions across 14 issues the tests passed. On four
-of those issues all three arms gained a resolution, so those twelve changes
-did nothing to either comparison. On DuckDB issue 23634, for example, all three
-submissions passed the tests. Only review had hunks rejected in two test
-configuration files, turning its clean-apply loss into a test-only tie.
+The archives from before and after the rule change contain identical candidate
+patch text, start time and parsed test report for all 144 final submissions.
+Forty-nine submissions across 21 issues had rejected edits, all on paths
+touched by the hidden test patch. To distinguish interference from a candidate patch already broken
+at its base, we replayed Git's patch application on each submission's rejected
+paths. We used the pinned base revision, the dataset's hidden patch and the
+stored candidate. In all 49 cases the candidate edits applied cleanly on the
+base. The hidden patch alone also applied. Applying the same candidate edits
+after the hidden patch reproduced all 61 submission--file rejections. This replay tested
+application on the affected paths only.
+
+Of those 49 submissions, 28 across 14 issues passed the recorded tests. On
+four issues all three arms gained a resolution, leaving both comparisons
+unchanged. On DuckDB issue 23634 all three passed the tests, but review alone
+had edits rejected in two test configuration files. Its loss became a tie.
 
 Four review losses and one win under clean apply became ties under test-only
 grading. Its two remaining wins were wins under both rules. For best of
@@ -170,7 +177,7 @@ problematic tasks it missed.
 \paragraph{Review.}
 The reviewer approved the first patch on 39 issues, including the two wins.
 The coder had used the same first prompt and model as solo. Of 47 final
-approvals, 19 failed the hidden grader. The sole final rejection passed.
+approvals, 19 failed the hidden grader, all on issues where every arm failed. The sole final rejection passed.
 The reviewer classified 28 outcomes correctly, compared with 29 for always
 approving. The later rounds consumed 50.4\% of the team's reported model cost.
 

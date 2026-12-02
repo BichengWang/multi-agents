@@ -10,6 +10,12 @@ Run `tectonic paper.tex` in this directory. The conference style and bibliograph
 
 Run `python3 -B submissions/iclr2027/paired_reanalysis.py` from the repository root for issue-level grading transitions and bounds on the effect of returning a later patch. The [research notes](research.md) include the source comparisons and the historical record check.
 
+To replay the conflicts on the rejected file paths, run the following command from the repository root. It reads the pinned dataset and retrieves base file contents by commit from GitHub. The replay applies patches in temporary directories.
+
+```sh
+uv run --no-project --with pyarrow --with huggingface-hub python submissions/iclr2027/replay_patch_order.py
+```
+
 ## Venue status on December 2, 2026
 
 The first choice is the proposed **A³ (Auditing AI Agents)** short-paper track. The organizers invite benchmark reanalyses and negative results, and their program asks what evidence supports a coding agent's claimed repair. Its contribution portal, deadline and final formatting instructions are pending workshop acceptance. [Organizers' proposal and planned tracks](https://auditcommons.org/workshops/a3-iclr-2027/)
