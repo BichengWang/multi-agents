@@ -1,0 +1,257 @@
+\documentclass{article}
+\usepackage[T1]{fontenc}
+\usepackage{iclr2027_conference,times}
+\usepackage{booktabs}
+\usepackage{etoolbox}
+\usepackage[hidelinks]{hyperref}
+
+\title{When the Grading Rule Reverses the Result\\
+in a Coding-Agent Team Evaluation}
+\author{Anonymous authors}
+\hypersetup{pdftitle={When the Grading Rule Reverses the Result in a Coding-Agent Team Evaluation},
+            pdfauthor={Anonymous authors}}
+% The conference style assumes an active submission. Label this preparatory copy accurately.
+\makeatletter
+\patchcmd{\@maketitle}{Paper under double-blind review}{Workshop manuscript}{}{\PackageError{paper}{Review label changed}{}}
+\makeatother
+
+\begin{document}
+\maketitle
+\lhead{Workshop draft \textbar\ ICLR 2027}
+
+\begin{abstract}
+A coder with a reviewer resolved two more issues than a single coding agent in a
+48-task pilot. Requiring each patch to apply cleanly, as the runner originally
+did, put the same team one issue behind. We trace this reversal to the interaction
+between submitted patches and hidden tests on SWE-bench-Live MultiLang. Using
+the upstream test-only criterion, one session, a coder--reviewer loop and a
+judged best of three resolved 27, 29 and 28 issues. Both teams gained on the
+same two issues in one repository. The reviewer accepted the first patch on
+both, and approved all 19 of its team's unresolved final patches. Across tasks,
+the two teams consumed 1.86 and 3.92 times the model budget of one session
+when tokens were charged at fixed base rates. With one rollout per task and
+configuration, the pilot cannot distinguish a small team benefit from rollout
+variation. It does show which grading records, baseline repetitions and
+candidate patches a larger comparison needs to retain.
+\end{abstract}
+
+\section{What would count as a team benefit?}
+
+A team can improve on one coding session in two ways. Feedback can repair a
+bad first patch, or a selector can find a good patch among several attempts.
+Either mechanism can produce a higher resolution rate. So can drawing a fresh
+first patch that happens to pass. Distinguishing these explanations requires
+knowing which issues changed outcome and what the verifier did on those issues.
+
+Previous work gives reason to expect small differences. On SWE-bench Verified,
+\citet{wang2026swereview} report gains of 2.8 and 0.7 percentage points for
+same-model review in two settings. In a three-candidate experiment,
+\citet{gao2025trae} report 62.33\% resolved with pointwise model scoring,
+61.33\% with random selection and 70.00\% with an oracle. The gap between a
+selector and an oracle measures how often a usable patch was available but
+overlooked. Final patches alone cannot recover that quantity.
+
+We compare both mechanisms against one session of the same coding model on the
+same repository issues. Our unit of analysis is the issue. We first identify
+the few issues on which the systems disagree, then follow those disagreements
+through patch application, hidden tests and verifier decisions. Finally, we
+use the cost of the extra calls and the observed variability between first
+attempts to plan a comparison capable of detecting a five-point gain.
+
+\section{Paired pilot design}
+
+\paragraph{Issues and sampling.}
+We used SWE-bench-Live MultiLang \citep{li2026repolaunch}, revision
+\texttt{3638632e8153}. Filtering for fixing pull requests opened on or after
+July 1, 2026 yielded 231 tasks. This date follows the model's reported June
+training cutoff, although seven of the selected issues predate July. We drew
+70 tasks with seed 7 and ran each reference patch through the grader once.
+The 48 that passed spanned 23 repositories and six languages. We fixed this
+set before running the three configurations. Ten of the 22 exclusions were
+Rust tasks, so the language mix reflects the validation step.
+
+\paragraph{Generation and selection.}
+Every role used Claude Haiku 5.5 through headless Claude Code. Solo ran one
+session. Review ran a coder and asked a fresh reviewer whether the patch
+fully solved the issue. A rejection sent feedback to the coder in its existing
+session, up to three attempts. Review returned the highest-scoring attempt.
+Best of three ran three workers with the same first prompt and asked a judge
+to score each patch separately on a 0--10 scale. Both teams broke ties in
+generation order. The judge's pass flag did not enter selection. A verifier
+could inspect the repository with the patch applied. It received the issue
+and up to 40,000 characters of diff, without the author's build output.
+The prompt permitted testing but prohibited writing files in the repository.
+
+Each task received one rollout of each configuration with a 3,600-second solve
+limit. The agents could use the network. Git history was restricted to the
+base commit and its ancestors. Solo retained the CLI's default tools, and the
+log does not identify any built-in subagent calls. A usage-limit interruption
+split the runs across two days. The runner superseded 107 records, including
+one solo run interrupted after consuming tokens, and retried the affected
+pairs. The analysis uses the 144 final task--configuration pairs.
+
+\paragraph{Outcomes and uncertainty.}
+The grader applied the hidden test patch first, then the submitted patch. A
+resolution required every designated failing test to pass and no recorded
+regression test to fail. Missing regression tests followed upstream handling.
+We compare two application rules on the same grading records. The original
+runner also required a clean apply. Its post-hoc replacement tolerated hunks
+rejected only in files touched by the hidden test patch. The latter rule agreed
+with the upstream test-only verdict on every pair in this pilot. We designated
+it primary after seeing the results. For each team we report wins and losses
+relative to solo, a paired score interval \citep{tango1998} and a two-sided
+exact McNemar test. The audit, cost normalization and power calculations were
+exploratory. We applied no multiplicity adjustment.
+
+\section{Which patches changed the comparison?}
+
+\begin{table}[ht]
+\centering
+\caption{Two readings of the same 144 graded patches. A win is an issue only the team resolves in its comparison with solo. Differences and paired 95\% intervals are in percentage points.}
+\label{tab:outcomes}
+\begin{tabular}{lrrr}
+\toprule
+ & Solo & Review & Best of three \\
+\midrule
+Test-only resolutions (of 48) & 27 & 29 & 28 \\
+Wins / losses against solo & --- & 2 / 0 & 2 / 1 \\
+Difference & --- & $+4.2$ & $+2.1$ \\
+Tango 95\% interval & --- & $[-3.6,14.0]$ & $[-7.4,12.3]$ \\
+Exact paired $p$ & --- & 0.50 & 1.00 \\
+\midrule
+Clean-apply resolutions (of 48) & 20 & 19 & 17 \\
+Wins / losses against solo & --- & 3 / 4 & 2 / 5 \\
+Difference & --- & $-2.1$ & $-6.3$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+All three configurations resolved 26 of the same tasks and failed on another
+19 under the test-only rule (Table~\ref{tab:outcomes}). Two issues in
+\texttt{langchain4j} account for both teams' wins. On issue 5806 the solo
+patch failed an existing regression test. On issue 5869 a hidden test called
+a helper named \texttt{resolveEndpoint}. The reference fix introduced that
+name, the issue did not specify it and solo chose a different one. The grader
+therefore rewards matching an implementation detail on one of the two wins.
+On \texttt{nunit} issue 5351, best of three lost where solo passed. Its
+selected patch changed the expected message in an existing test in a file
+also touched by the hidden patch. That test failed. Omitting the one repository
+that supplied both wins leaves differences of 0.0 and $-2.6$ points.
+
+\paragraph{Why the sign flips.}
+Two patches can legitimately add tests to the same part of a file. Once the
+grader applies its hidden patch, an overlapping hunk of the agent's patch can
+be rejected while its source fix still applies. There were 49 submissions
+with rejected hunks, all confined to files touched by the hidden patch.
+In 28 cases the required tests nevertheless passed without a recorded
+regression failure. Counting these as resolved added seven successes to
+solo, ten to review and eleven to best of three. The asymmetric changes are
+enough to reverse both comparisons. Even the test-only criterion leaves a
+residual ambiguity. In four unresolved pairs a hunk from the agent remained
+in a hidden-test file and determined the failure, according to our manual
+inspection. A grader audit therefore needs the per-file application log as
+well as the per-test outcomes. \citet{yu2025utboost} document related
+sensitivity to test coverage and grading in SWE-bench.
+
+\paragraph{Which issues can test the requested fix?}
+A single coding pass flagged three patterns. On seven tasks a hidden test
+expected a reference-specific symbol absent from the issue. On four, a required
+test was defined inside the reference patch. On six, no required test could
+be traced to either the reference or hidden patch. The latter two patterns
+can be screened using dataset rows before generation. Removing those ten
+tasks leaves each team two resolutions ahead of solo on 38 tasks
+($+5.3$ points). Removing all 17 leaves each one ahead on 31 ($+3.2$).
+The symbol check uses failure logs, so the last subset conditions on observed
+outcomes. A written rule reproduced the initial labels, but was developed
+with knowledge of them. We have no independent estimate of how many
+problematic tasks it missed.
+
+\section{What the extra calls bought}
+
+\paragraph{Review.}
+The reviewer approved the first attempt on 39 tasks, including both wins.
+On those two, the coder used the same first prompt, model and CLI configuration
+as solo, and the submitted patch received no revision. On the nine tasks that
+drew change requests, solo and review resolved the same five. The later rounds
+consumed 50.4\% of review's reported model cost. Only the returned patch was
+graded, so we cannot tell how often a revision repaired an initially failing
+patch or broke a passing one. Of the 47 final approvals, 28 resolved and 19
+failed. The sole rejection was a resolving patch. Always approving would have
+classified 29 of 48 correctly, compared with the reviewer's 28.
+
+\paragraph{Selection.}
+The judge tied its highest scores on 32 tasks. The first worker supplied the
+selected patch on 29 tasks, 25 by tie-break. On \texttt{langchain4j} 5806 all
+three candidates scored nine. The judge's score provides no ordering for this
+observed win. Unchosen patches were discarded, so their hidden outcomes, the
+best achievable selection rate, and the accuracy of selecting at random are
+unknown here. Saving and grading all three candidates would allow all three
+selection policies to be compared on identical draws.
+
+\begin{table}[ht]
+\centering
+\caption{Model cost for the 48 final runs per configuration. Multiples use
+unrounded totals. Intervals resample tasks with all three costs kept together.}
+\label{tab:cost}
+\begin{tabular}{lrrr}
+\toprule
+ & Solo & Review & Best of three \\
+\midrule
+CLI-reported total (USD) & 2.95 & 4.73 & 7.99 \\
+Multiple of solo & 1.00 & 1.60 & 2.71 \\
+Fixed base-rate total (USD) & 1.31 & 2.45 & 5.16 \\
+Multiple of solo (95\% bootstrap) & 1.00 & 1.86 [1.2, 3.1] & 3.92 [2.9, 5.4] \\
+Tasks costing more than solo at base rates & --- & 44 & 48 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Budget.}
+The CLI reports model charges at list prices. A single unresolved solo run
+accounts for 47.1\% of its arm's reported total. To isolate differences in
+token use from long-context pricing, we also priced a million uncached input,
+cache-read and output tokens at \$0.125, \$0.01 and \$0.50, respectively.
+Table~\ref{tab:cost} shows how much the denominator matters. The base-rate
+ratio of totals answers what the whole workload would cost. On a typical
+task the difference is larger, with geometric mean paired ratios of 2.0 and
+5.2. Both accounting methods exclude sandbox time and superseded runs.
+Solo always started first, so cross-run cache reuse could favour later arms.
+A cost-matched comparison would allocate the same budget to additional solo
+attempts \citep{kapoor2025agentsmatter}. We did not run that comparison.
+
+\section{Designing the next comparison}
+
+At least six discordant tasks, all favouring one side, are needed for an exact
+two-sided McNemar test to reject at 0.05. Here the comparisons supply two
+and three. The intervals in Table~\ref{tab:outcomes} admit both a loss and
+a practically relevant gain. The result establishes neither superiority nor
+equivalence.
+
+How many tasks would a repeat need? Among the 39 approved first attempts,
+two disagreed with solo. These are selected repeat draws, since the reviewer
+decided which first attempts to keep. As a planning scenario, let baseline
+disagreement be $\psi=2/39$ and give a team with gain $g$ a win probability
+$\psi/2+g$ and a loss probability $\psi/2$ per independent task. Under the
+exact paired test, power with 48 tasks is 6\% for a five-point gain and 28\%
+for a ten-point gain. Reaching 80\% takes 341 and 124 tasks, respectively.
+For five points the requirement ranges from 157 tasks at zero baseline
+disagreement to 718 at $\psi=0.169$, the upper Wilson limit for 2/39.
+These figures are conditional on the noise model. Several issues came from
+the same repository, and both observed wins came from just one.
+
+A repeat should grade two concurrent solo attempts per issue to estimate
+baseline disagreement independently of review. It should retain each first
+attempt, revision and unselected candidate. Those records separate a coder
+that gets lucky on its first try from a reviewer that repairs an error or a
+judge that chooses a passing patch. Fixing the application rule and
+row-based screens before sampling would keep knowledge of team outcomes
+from influencing those decisions. The scope remains
+one model, one harness and one date-filtered task pool. Open network access
+and missing tool transcripts preclude ruling out retrieval of public fixes.
+In this pilot the extra calls had a measurable cost, but neither of the two
+shared wins required a reviewer to revise a patch. Grading the intermediate
+patches in a repeat would make that mechanism directly observable.
+
+\bibliography{references}
+\bibliographystyle{iclr2027_conference}
+\end{document}
