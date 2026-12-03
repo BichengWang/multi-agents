@@ -1,10 +1,11 @@
-"""``python -m agent.bench`` command line: tasks | gold | run | grade-candidates | report | remote."""
+"""``python -m agent.bench`` command line: tasks | gold | run | grade-candidates | replay-checks | report | remote."""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
 import json
+import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -13,8 +14,10 @@ from typing import Optional
 from agent.teams.validation import validate_positive_finite
 
 from .candidates import CANDIDATES_FILE, grade_candidates
+from .check import SuiteChecks
 from .dataset import DEFAULT_DATASET, SOURCES, BenchTask, load_tasks
 from .evaluate import EvalResult, evaluate_patch
+from .replay import REPLAY_FILE, replay_checks, replay_submissions
 from .report import MODAL_SANDBOX_USD_PER_HOUR, build_report, latest_run
 from .run import (
     GOLD_FILE,
@@ -51,27 +54,29 @@ def _add_task_filters(p: argparse.ArgumentParser) -> None:
     )
 
 
-def _add_sandbox_options(p: argparse.ArgumentParser) -> None:
+def _add_sandbox_options(p: argparse.ArgumentParser, *, model_credentials: bool = True) -> None:
     p.add_argument(
         "--backend",
         choices=("modal", "docker"),
         default="modal",
-        help="where sandboxes run: Modal, or the local Docker daemon with API keys from your "
-        "environment (default: %(default)s)",
+        help="where sandboxes run: Modal or the local Docker daemon",
     )
     p.add_argument("--app-name", default=SandboxConfig.app_name, help="Modal app (default: %(default)s)")
-    p.add_argument(
-        "--secret",
-        default=SandboxConfig.secret_name,
-        help="Modal Secret holding the API keys (default: %(default)s)",
-    )
+    if model_credentials:
+        p.add_argument(
+            "--secret",
+            default=SandboxConfig.secret_name,
+            help="Modal Secret holding the API keys (default: %(default)s)",
+        )
+    else:
+        p.set_defaults(secret=SandboxConfig.secret_name)
     p.add_argument(
         "--registry-secret",
         help="Modal Secret with REGISTRY_USERNAME/REGISTRY_PASSWORD for Docker Hub pulls "
         "(docker backend: use `docker login`)",
     )
     p.add_argument("--add-python", help="Modal only: Python series to inject into images without Python")
-    p.add_argument("--concurrency", type=int, default=4, help="parallel pairs (default: %(default)s)")
+    p.add_argument("--concurrency", type=int, default=4, help="parallel jobs (default: %(default)s)")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -132,6 +137,17 @@ def build_parser() -> argparse.ArgumentParser:
     _add_sandbox_options(grade)
     # Taken from the run's meta.json so candidates are graded like the submitted patches.
     grade.set_defaults(backend=None)
+
+    replay = sub.add_parser(
+        "replay-checks",
+        help="run visible tests on previously graded submissions (no agents); writes replay-checks.jsonl",
+    )
+    replay.add_argument("dir", help="a run directory with results.jsonl or results.jsonl.gz")
+    replay.add_argument("--dataset", help="dataset override (default: from meta.json)")
+    replay.add_argument("--team", action="append", help="only this team (repeatable)")
+    replay.add_argument("--instance-id", action="append", help="only this task (repeatable)")
+    _add_sandbox_options(replay, model_credentials=False)
+    replay.set_defaults(backend=None)
 
     report = sub.add_parser("report", help="Markdown report of a run directory")
     report.add_argument("dir")
@@ -358,6 +374,63 @@ def _canonicalize(spec: str) -> str:
     return canonical_team(spec)
 
 
+def _benchmark_commit() -> Optional[str]:
+    root = Path(__file__).resolve().parents[2]
+    if not (root / ".git").exists():
+        return None
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--verify", "HEAD"], cwd=root,
+            capture_output=True, text=True, check=False, timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def _cmd_replay_checks(args: argparse.Namespace) -> int:
+    out = Path(args.dir)
+    source = out / RESULTS_FILE
+    if not source.exists():
+        source = source.with_suffix(".jsonl.gz")
+    records = load_records(source)
+    if not records:
+        raise ValueError(f"no results in {source}")
+    present_teams = {r["team"] for r in records}
+    submissions = replay_submissions(
+        records,
+        teams=[t if t in present_teams else canonical_team(t) for t in args.team or ()],
+        instance_ids=args.instance_id or (),
+    )
+    if not submissions:
+        raise ValueError("no matching hidden-graded, nonempty, unredacted submissions")
+    run = latest_run(load_meta(out))
+    _grading_env(args, run)
+    dataset = args.dataset or run.get("dataset") or DEFAULT_DATASET
+    tasks = load_tasks(dataset, instance_ids=sorted({task_id for task_id, _ in submissions}))
+    if not tasks:
+        raise ValueError(f"no matching replay tasks in {dataset}")
+    backend = _backend(args)
+    source_info = SOURCES.get(dataset)
+    summary = asyncio.run(replay_checks(
+        out, submissions, tasks, check=SuiteChecks(backend).check, concurrency=args.concurrency,
+        redactor=backend.redactor,
+        environment={
+            "benchmark_commit": _benchmark_commit(),
+            "dataset": dataset,
+            "dataset_revision": source_info.revision if source_info else None,
+            **{key: getattr(args, key) for key in GRADING_ENV},
+        },
+    ))
+    print(summary.render())
+    print(f"Records: {out / REPLAY_FILE}")
+    if summary.no_task:
+        print(f"Tasks missing from {dataset}: {', '.join(summary.no_task)}")
+    if summary.outcomes and all(status == "error" for status, _ in summary.outcomes):
+        return 1
+    return 0
+
+
 def _cmd_report(args: argparse.Namespace) -> int:
     validate_positive_finite(args.sandbox_usd_per_hour, "--sandbox-usd-per-hour")
     text = build_report(
@@ -405,6 +478,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "gold": _cmd_gold,
             "run": _cmd_run,
             "grade-candidates": _cmd_grade_candidates,
+            "replay-checks": _cmd_replay_checks,
             "report": _cmd_report,
             "remote": _cmd_remote,
         }[args.command](args)

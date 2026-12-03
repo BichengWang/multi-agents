@@ -32,6 +32,7 @@ import asyncio
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -181,7 +182,8 @@ def grade(
 
 
 def build_eval_script(
-    spec: GradingSpec, *, test_patch_path: Optional[str], patch_path: Optional[str]
+    spec: GradingSpec, *, test_patch_path: Optional[str], patch_path: Optional[str],
+    expected_commit: str = "",
 ) -> str:
     """The upstream command sequence as one interactive-bash script (shell state is shared).
 
@@ -195,6 +197,15 @@ def build_eval_script(
         '[ -d .git ] || { g=$(find . -maxdepth 2 -mindepth 2 -type d -name .git -print -quit); '
         '[ -n "$g" ] && cd "${g%/.git}"; } ;',
     ]
+    if expected_commit:
+        lines.extend([
+            f"expected={shlex.quote(expected_commit)}",
+            "head=$(git rev-parse --verify HEAD) || exit 1",
+            'if [[ "$head" != "$expected"* ]]; then',
+            '  printf "sandbox is checked out at %s, expected %s\\n" "$head" "$expected" >&2',
+            "  exit 1",
+            "fi",
+        ])
     if test_patch_path:
         lines.append(
             f"git apply --reject --whitespace=nowarn {test_patch_path}; "

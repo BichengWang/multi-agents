@@ -193,7 +193,10 @@ def load_records(path: Path, *, repair_tail: bool = False) -> list[dict[str, Any
     if not path.exists():
         return []
     records = []
-    with path.open("r+b" if repair_tail else "rb") as handle:
+    if path.suffix == ".gz" and repair_tail:
+        raise ValueError(f"cannot repair compressed records in {path}")
+    stream = gzip.open(path, "rb") if path.suffix == ".gz" else path.open("r+b" if repair_tail else "rb")
+    with stream as handle:
         for line_number, line in enumerate(handle, 1):
             if line.strip():
                 try:

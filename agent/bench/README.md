@@ -12,6 +12,7 @@ evaluate.py  official grading in a fresh sandbox          docker_backend.py  loc
 run.py       task x team -> JSONL (resumable)             report.py    Markdown report, Wilson / McNemar
 check.py     the task's test suite as reviewer=/judge=check
 candidates.py  grade-candidates: grade stored candidate and round patches
+replay.py    replay-checks: compare visible tests with existing hidden grades
 cli.py       python -m agent.bench ...
 ```
 
@@ -251,6 +252,7 @@ grading sandboxes built like the run's (backend, `--add-python`, `--registry-sec
 `report` then adds oracle pass@k next to the judge's pick and the reviewer's precision round by
 round, leaving out rounds the reviewer never judged. The pilot's records predate this and have
 neither.
+
 Filters shared by `tasks`, `gold` and `run`: `--dataset`, `--since` (inclusive),
 `--until` (exclusive), `--repo`, `--language`, `--instance-id`, `--limit`, `--seed`.
 `meta.json` keeps the first invocation's `created_at` and appends one entry per invocation with the
@@ -302,6 +304,28 @@ would otherwise be graded silently); `--no-check-base-commit` turns that off.
   unresolved with `timed_out: true`. Modal's client swallows its own exec deadline and reports exit
   code -1, which `sandbox.py` turns into a timeout.
 - `--keep-history` disables the git-history stripping described below.
+
+### Replay visible checks
+
+```bash
+python -m agent.bench replay-checks results/2026-10-haiku-pilot \
+    --instance-id langchain4j__langchain4j-5806
+```
+
+The command reads `results.jsonl` (or `results.jsonl.gz`) and checks the latest
+hidden-graded, nonempty, unredacted submission for each task and team. It runs the visible
+suite in grading sandboxes and uses the stored hidden grades for comparison. Checks for identical
+patches on the same task are shared, while the table counts each submission. Before applying a
+patch or running tests, replay verifies the sandbox checkout against the task's base commit.
+Timeouts and infrastructure errors have separate rows. The time shown sums elapsed check times,
+including reused checks, across unique patches.
+
+`replay-checks.jsonl` holds visible verdicts, output tails, elapsed times, and replay provenance.
+Reruns reuse completed checks (including timeouts) in the same environment and retry
+infrastructure errors. If a wider selection adds submissions to a cached check, replay appends
+an updated record without running the suite again. If every check ends in an infrastructure error,
+the command exits with status 1 after saving the diagnostics. The input ledger stays read-only.
+No agents run and no model credentials are needed. Sandbox compute still applies.
 
 ## Methodology
 
