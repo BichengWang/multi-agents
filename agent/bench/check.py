@@ -35,6 +35,10 @@ MAX_NAMES = 20
 PATCH_PATH = "/tmp/bench-pred.diff"
 
 
+class SuiteTimeout(GradingError):
+    """The baseline suite exceeded its time limit."""
+
+
 @dataclass
 class SuiteRun:
     status: dict[str, str]
@@ -106,10 +110,16 @@ class SuiteChecks:
     async def check(self, task: BenchTask, patch: str) -> CheckResult:
         loop = asyncio.get_running_loop()
         started = loop.time()
-        base, now = await asyncio.gather(self.baseline(task), self.run(task, patch))
+        base, now = await asyncio.gather(
+            self.baseline(task), self.run(task, patch), return_exceptions=True
+        )
+        if isinstance(base, BaseException):
+            raise base
+        if isinstance(now, BaseException):
+            raise now
         duration = loop.time() - started
         if base.timed_out:
-            raise GradingError(f"the base commit's test suite timed out after {self.timeout_s:g}s")
+            raise SuiteTimeout(f"the base commit's test suite timed out after {self.timeout_s:g}s")
         if not base.status:
             raise GradingError("the base commit's test suite reported no test results")
         if now.timed_out:
@@ -135,7 +145,8 @@ class SuiteChecks:
         started = loop.time()
         files = {PATCH_PATH: patch} if patch.strip() else {}
         script = build_eval_script(
-            task.grading, test_patch_path=None, patch_path=PATCH_PATH if files else None
+            task.grading, test_patch_path=None, patch_path=PATCH_PATH if files else None,
+            expected_commit=task.base_commit if self.backend.config.check_base_commit else "",
         )
         result = await run_script(task, files, script, backend=self.backend, timeout_s=self.timeout_s)
         if result is None:
