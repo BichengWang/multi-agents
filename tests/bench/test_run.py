@@ -5,7 +5,8 @@ from datetime import datetime, timezone
 
 import pytest
 
-from agent.bench.cli import main
+from agent.bench.cli import _provenance_meta as run_provenance_meta, main
+from agent.bench.sandbox import CLAUDE_CODE_VERSION, CODEX_VERSION
 from agent.bench.dataset import BenchTask, GradingSpec
 from agent.bench.evaluate import EvalResult
 from agent.bench.redact import Redactor
@@ -234,9 +235,10 @@ def test_meta_json_keeps_the_first_invocation_and_appends_later_ones_with_the_fu
     h = Harness(team)
     filters = {"dataset": "multilang", "since": "2026-07-01", "languages": ["go"], "seed": 7,
                "repos": None, "instance_ids": None, "gold_file": "g.jsonl"}
-    h.run(tmp_path, make_tasks(2), run_meta=filters)
+    provenance = run_provenance_meta()
+    h.run(tmp_path, make_tasks(2), run_meta={**filters, **provenance})
     first = json.loads((tmp_path / "meta.json").read_text())
-    h.run(tmp_path, make_tasks(3), max_cost_usd=50, run_meta={**filters, "seed": 8})
+    h.run(tmp_path, make_tasks(3), max_cost_usd=50, run_meta={**filters, **provenance, "seed": 8})
     meta = json.loads((tmp_path / "meta.json").read_text())
     assert meta["created_at"] == first["created_at"] and meta["runs"][0] == first["runs"][0]
     assert len(meta["runs"]) == 2
@@ -245,6 +247,42 @@ def test_meta_json_keeps_the_first_invocation_and_appends_later_ones_with_the_fu
     assert one["teams"] == [team.name] and one["languages"] == ["go"] and one["gold_file"] == "g.jsonl"
     assert two["seed"] == 8 and two["max_cost_usd"] == 50
     assert meta["datasets"]["multilang"]["revision"]
+    for entry in (one, two):
+        assert entry["benchmark_commit"] == provenance["benchmark_commit"]
+        assert entry["git_dirty"] is provenance["git_dirty"]
+        assert entry["claude_code_version"] == CLAUDE_CODE_VERSION
+        assert entry["codex_version"] == CODEX_VERSION
+
+
+def test_provenance_meta_records_commit_dirty_flag_and_cli_pins(monkeypatch):
+    from agent.bench import cli
+    from agent.bench.sandbox import CLAUDE_CODE_VERSION, CODEX_VERSION
+
+    monkeypatch.setattr(cli, "_benchmark_commit", lambda: "abc123")
+    monkeypatch.setattr(cli, "_git_dirty", lambda: True)
+    meta = cli._provenance_meta()
+    assert meta == {
+        "benchmark_commit": "abc123",
+        "git_dirty": True,
+        "claude_code_version": CLAUDE_CODE_VERSION,
+        "codex_version": CODEX_VERSION,
+    }
+
+
+def test_provenance_reads_remote_injected_env(monkeypatch):
+    """Modal remote has no .git; launch() injects commit/dirty via env."""
+    from agent.bench import cli
+
+    monkeypatch.setenv("MULTI_AGENTS_BENCH_COMMIT", "deadbeef")
+    monkeypatch.setenv("MULTI_AGENTS_GIT_DIRTY", "1")
+    assert cli._benchmark_commit() == "deadbeef"
+    assert cli._git_dirty() is True
+    monkeypatch.setenv("MULTI_AGENTS_GIT_DIRTY", "0")
+    assert cli._git_dirty() is False
+    monkeypatch.setenv("MULTI_AGENTS_BENCH_COMMIT", "")
+    monkeypatch.setenv("MULTI_AGENTS_GIT_DIRTY", "none")
+    assert cli._benchmark_commit() is None
+    assert cli._git_dirty() is None
 
 
 def test_agents_receive_only_the_visible_task_never_hidden_tests(tmp_path):

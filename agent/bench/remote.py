@@ -41,10 +41,19 @@ image = (
 
 
 @app.function(image=image, volumes={MOUNT: volume}, timeout=TIMEOUT_S)
-def bench(argv: list[str]) -> int:
+def bench(argv: list[str], provenance: dict | None = None) -> int:
     from agent.bench.cli import main
 
     os.chdir(MOUNT)
+    # Client-side git provenance: this image has ``agent`` sources only, no ``.git``.
+    if provenance is not None:
+        commit = provenance.get("benchmark_commit")
+        dirty = provenance.get("git_dirty")
+        os.environ["MULTI_AGENTS_BENCH_COMMIT"] = "" if commit is None else str(commit)
+        if dirty is None:
+            os.environ["MULTI_AGENTS_GIT_DIRTY"] = "none"
+        else:
+            os.environ["MULTI_AGENTS_GIT_DIRTY"] = "1" if dirty else "0"
     stop = threading.Event()
 
     def commit_periodically() -> None:
@@ -63,6 +72,13 @@ def bench(argv: list[str]) -> int:
 
 def launch(argv: Sequence[str]) -> tuple[str, str]:
     """Start ``python -m agent.bench <argv>`` remotely; returns (app id, function call id)."""
+    from agent.bench.cli import _provenance_meta
+
+    meta = _provenance_meta()
+    provenance = {
+        "benchmark_commit": meta["benchmark_commit"],
+        "git_dirty": meta["git_dirty"],
+    }
     with modal.enable_output(), app.run(detach=True):
-        call = bench.spawn(list(argv))
+        call = bench.spawn(list(argv), provenance)
         return app.app_id, call.object_id
