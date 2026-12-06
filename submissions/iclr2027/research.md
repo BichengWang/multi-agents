@@ -42,3 +42,9 @@ The table counts issues by their team-versus-solo result before and after the ru
 | Total | 48 | 48 |
 
 Review returned a later patch on nine issues. Five passed and four failed. If every unseen first patch had passed, review would have lost four resolutions compared with returning those first patches. If every one had failed, it would have gained five. The corresponding counts for selection were twelve passes and seven failures in nineteen later selections. The bounds use the recorded index of the returned patch, which can differ from the last one generated. Hidden-test replay of saved intermediate states would narrow these bounds to an observed difference. [Reanalysis](paired_reanalysis.py) · [Yang et al., November 2026](https://arxiv.org/abs/2611.22901)
+
+## What this evidence can support in a deployment audit
+
+The 48-issue pilot supports a narrow claim: a scoring policy can reverse the ordering of workflows on the same stored outcomes. It does not establish that a proposed repair is safe to merge, that reviewer feedback caused a repair, or that either team would save maintainers time in use.
+
+For an audited repair, keep the base revision, final patch, test-environment identity, patch-application status and parsed test results as separate records. Report disagreements between scoring rules rather than hiding them behind one pass rate. A supervised pilot must still establish what maintainers catch or correct, how much review time the workflow consumes, and which failures a human must block. Intermediate patches and a matched no-feedback comparison are needed before giving the reviewer credit for a later success.
