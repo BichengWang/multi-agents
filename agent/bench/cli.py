@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -30,7 +31,15 @@ from .run import (
     run_benchmark,
     validate_gold,
 )
-from .sandbox import SECRET_HELP, SandboxBackend, SandboxConfig, SandboxError, make_backend
+from .sandbox import (
+    CLAUDE_CODE_VERSION,
+    CODEX_VERSION,
+    SECRET_HELP,
+    SandboxBackend,
+    SandboxConfig,
+    SandboxError,
+    make_backend,
+)
 
 
 def _add_task_filters(p: argparse.ArgumentParser) -> None:
@@ -296,6 +305,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
                     "registry_secret": args.registry_secret,
                     "isolate_history": not args.keep_history,
                     "check_base_commit": not args.no_check_base_commit,
+                    **_provenance_meta(),
                 },
             )
         )
@@ -374,8 +384,16 @@ def _canonicalize(spec: str) -> str:
     return canonical_team(spec)
 
 
+def _repo_root() -> Path:
+    return Path(__file__).resolve().parents[2]
+
+
 def _benchmark_commit() -> Optional[str]:
-    root = Path(__file__).resolve().parents[2]
+    # ``remote`` injects this: Modal's uploaded package has no ``.git``.
+    if "MULTI_AGENTS_BENCH_COMMIT" in os.environ:
+        value = os.environ["MULTI_AGENTS_BENCH_COMMIT"].strip()
+        return value or None
+    root = _repo_root()
     if not (root / ".git").exists():
         return None
     try:
@@ -386,6 +404,43 @@ def _benchmark_commit() -> Optional[str]:
     except (OSError, subprocess.TimeoutExpired):
         return None
     return result.stdout.strip() if result.returncode == 0 else None
+
+
+def _git_dirty() -> Optional[bool]:
+    """True when the working tree differs from HEAD; None when git is unavailable."""
+    # ``remote`` injects this: Modal's uploaded package has no ``.git``.
+    if "MULTI_AGENTS_GIT_DIRTY" in os.environ:
+        raw = os.environ["MULTI_AGENTS_GIT_DIRTY"].strip().lower()
+        if raw in ("", "none", "unknown"):
+            return None
+        if raw in ("1", "true", "yes"):
+            return True
+        if raw in ("0", "false", "no"):
+            return False
+        return None
+    root = _repo_root()
+    if not (root / ".git").exists():
+        return None
+    try:
+        result = subprocess.run(
+            ["git", "status", "--porcelain"], cwd=root,
+            capture_output=True, text=True, check=False, timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    return bool(result.stdout.strip())
+
+
+def _provenance_meta() -> dict[str, object]:
+    """Commit, dirty flag and pinned agent CLI versions for every ``run`` meta entry."""
+    return {
+        "benchmark_commit": _benchmark_commit(),
+        "git_dirty": _git_dirty(),
+        "claude_code_version": CLAUDE_CODE_VERSION,
+        "codex_version": CODEX_VERSION,
+    }
 
 
 def _cmd_replay_checks(args: argparse.Namespace) -> int:

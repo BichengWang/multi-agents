@@ -71,6 +71,16 @@ The Haiku pilot's teams failed in their judgment: the reviewer approved 47 of 48
 19 of them wrong, and the judge tied on 32 of 48 tasks. This stage tests whether an objective check
 fixes that, and whether a stronger model changes the picture.
 
+**Live replay smoke test (2026-12-05).** [`replay-checks`](../agent/bench/README.md#replay-visible-checks)
+ran the archived BTrace #897 solo patch (`06c3647cf4b8`) against the visible suite on Modal.
+The check passed with zero new failures or missing previously passing tests, while the archived
+hidden grade was unresolved. The hidden test patch adds a test and changes shared Gradle test
+fixtures. This run establishes that the replay works and that the visible check missed this
+archived failure. It took 311 seconds with no model calls. The workspace's 2026.10 image builder
+required upgrading from the locked Modal SDK 1.6.1 to ≥1.6.4 in the local replay environment
+(the lockfile now resolves 1.6.4 for Python &lt;3.11 and **1.7.0** for Python ≥3.11; the remote
+runner image is 3.12, so overnight uses 1.7.0).
+
 1. **The task's test suite as `check` in the benchmark** (code done, tested offline) —
    `reviewer=check` / `judge=check` in a benchmark team runs the task's visible test suite, without
    the hidden tests, in a clean sandbox and passes a patch iff nothing fails that passed at the base
