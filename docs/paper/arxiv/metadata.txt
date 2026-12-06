@@ -1,10 +1,10 @@
 # Fields of the arXiv submission form, from docs/paper/index.md and docs/paper/paper.pdf.
 # Written by docs/paper/arxiv/build.py; do not edit by hand.
-# paper.pdf (sha256 aa9ff953205bd10edb6a0d234535e989fb45c9f9aa251311b13aae3698e6b359) was compiled from main.tex and figures/*.pdf (sha256 0b187f83924f9f4700a711834ad2c6948c31f4096a7dde0f1f4ca4cb822a790d).
+# paper.pdf (sha256 da07af0135d5746ab94706c6365f04562c3b34c3b42ac03c4ce23c87ab822f0d) was compiled from main.tex and figures/*.pdf (sha256 7ca605a501b1ef0954223d37705ff778cd6e7f39b4c0fd4749dcb7293e63aee7).
 
 Title: Measuring Coding-Agent Teams Against One Agent: Lessons from a 48-Task Pilot
 
-Authors: Bicheng Wang
+Authors: Bicheng Wang, Yue Wu
 
 Abstract:
 In a 48-task pilot on SWE-bench-Live MultiLang, one rollout per task, a single Claude Code agent (Claude Haiku 5.5) and two teams of it (a coder-reviewer loop and an LLM-judged best of 3) resolved 27, 29 and 28 tasks. The paired differences, +4.2 points (95% intervals: Newcombe -2.7 to +10.9, Tango -3.6 to +14.0; exact McNemar p = 0.50) and +2.1 (-5.9 to +10.0; -7.4 to +12.3; p = 1.00), rest on three tasks, two in one repository; the exact test needs six discordant tasks to reject at 0.05 (mid-p, five). Under the runner's superseded grading rule both were negative (-2.1, -6.3). An audit (one coding pass, then a written rule not blind to it) flags 17 tasks whose tests cannot, or need not, respond to the fix; 10 are decidable before any run. The reviewer approved 47 of 48 final patches, 19 of them unresolved; the judge's top score tied on 32 of 48 tasks. At base prices (post hoc) the teams cost 1.9 (95% bootstrap 1.2 to 3.1) and 3.9 (2.9 to 5.4) times the single agent, more on 44 and 48 of 48 tasks; as billed, 1.6 and 2.7, because one solo run is 47.1% of solo's billed cost. We size each hazard, give its check and plan a decisive comparison.

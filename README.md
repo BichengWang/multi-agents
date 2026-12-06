@@ -229,6 +229,10 @@ Reusable orchestration patterns (`RefineLoop`, `BestOfN`, `SequentialWorkflow`, 
 Pre-pivot experiments are in this repository's history at the
 [`pre-pivot`](https://github.com/BichengWang/multi-agents/tree/pre-pivot) tag.
 
+## Authors
+
+Bicheng Wang and Yue Wu.
+
 ## License
 
 [MIT](https://github.com/BichengWang/multi-agents/blob/main/LICENSE)

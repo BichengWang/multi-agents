@@ -1,6 +1,6 @@
 # Measuring Coding-Agent Teams Against One Agent: Lessons from a 48-Task Pilot
 
-Bicheng Wang · [https://github.com/BichengWang/multi-agents](https://github.com/BichengWang/multi-agents) · November 2026 · [PDF](paper.pdf)
+Bicheng Wang, Yue Wu · [https://github.com/BichengWang/multi-agents](https://github.com/BichengWang/multi-agents) · November 2026 · [PDF](paper.pdf)
 
 ## Abstract
 

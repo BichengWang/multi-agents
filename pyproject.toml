@@ -7,7 +7,7 @@ requires-python = ">=3.10"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-authors = [{ name = "BichengWang" }]
+authors = [{ name = "Bicheng Wang" }, { name = "Yue Wu" }]
 keywords = ["agents", "multi-agent", "coding-agents", "benchmark", "llm"]
 classifiers = [
     "Development Status :: 3 - Alpha",
