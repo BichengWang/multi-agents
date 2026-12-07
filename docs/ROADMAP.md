@@ -92,7 +92,9 @@ runner image is 3.12, so overnight uses 1.7.0).
    3 with `judge=check`, compared with the published solo baseline on the same tasks. Model cost is
    about the coder's alone ($0.06 to $0.18 per task, under $15 in all); sandbox time dominates.
    Re-run solo too if Claude Code's version has changed since the pilot (2.1.310).
-4. **Frontier tier** — the same 48 tasks with Claude Sonnet 5.5: solo, review and best of 3, plus the
+   **Done 2026-12-07** ([results](check-2026-12.md)): all three resolved 25 of 47; the check approved
+   18 wrong patches (specificity 3/21) and tied all candidates on 46 of 47 tasks.
+4. **Frontier tier** — the 47 tasks of the December check run with Claude Sonnet 5.5: solo, review and best of 3, plus the
    better check team. Sonnet 5.5's list price is 4× to 20× Haiku 5.5's (by Haiku's prompt tier),
    so the Haiku pilot's $15.67 scales to about $63 to $313 for the three LLM teams; measure 5 tasks
    first (`--limit 5`) and set `--max-cost-usd` from that.
