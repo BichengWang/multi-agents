@@ -194,6 +194,11 @@ tasks are not significant (paired p = 0.5 and 1.0): the reviewer approved 47 of 
 and the judge's top scores were tied on 32 of 48 tasks. Table, analysis and data:
 [pilot results](https://github.com/BichengWang/multi-agents/blob/main/docs/pilot-2026-10.md).
 
+**Check rerun (December 2026):** with the task's visible test suite as reviewer and judge, all
+three teams resolved 25 of 47 at 1.0×, ≥1.8× and 3.0× solo's model cost; the check approved 18
+wrong patches and tied every candidate on 46 of 47 tasks.
+[Check results](https://github.com/BichengWang/multi-agents/blob/main/docs/check-2026-12.md).
+
 ## Status
 
 | Area | State |
@@ -203,7 +208,7 @@ and the judge's top scores were tied on 32 of 48 tasks. Table, analysis and data
 | `--max-cost` run budget; `plan` re-planning (`replans`) and per-subtask review (`reviewer`) | ✅ Working; smoke-tested with real CLIs |
 | SDK harness (any model) | 🧪 Implemented and tested offline; not yet run against a live model |
 | Benchmark | ✅ Runs live on Modal (also detached, `remote`) and on local Docker |
-| Results | ✅ [Pilot](https://github.com/BichengWang/multi-agents/blob/main/docs/pilot-2026-10.md): Haiku 5.5, 48 tasks × solo, review, best of 3 |
+| Results | ✅ [Pilot](https://github.com/BichengWang/multi-agents/blob/main/docs/pilot-2026-10.md): Haiku 5.5, 48 tasks × solo, review, best of 3; [check rerun](https://github.com/BichengWang/multi-agents/blob/main/docs/check-2026-12.md): 47 tasks, test-suite reviewer and judge |
 
 Plans are in [docs/ROADMAP.md](https://github.com/BichengWang/multi-agents/blob/main/docs/ROADMAP.md).
 
