@@ -207,6 +207,13 @@ after that, start the same command again: it resumes from the volume. To stop a 
 `modal app stop <app id>`, then `modal app stop multi-agents-bench` to terminate the sandboxes it
 left (the next run recreates that app).
 
+Modal's client warns `Cannot retrieve the exit status for exec … due to connection or service
+errors` about 3 minutes into every longer command, locally and in `modal app logs`. It is a false
+alarm, not a timeout: Modal's router ends each 60-second wait on a running command with
+`CANCELLED`, and modal-client counts that as a connection failure. The bench drops the message
+(`MODAL_LOGLEVEL=DEBUG` keeps it). A command that is really lost shows up in the results as
+`agent command lost to the sandbox`.
+
 ## Commands
 
 ```bash

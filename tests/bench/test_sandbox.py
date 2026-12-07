@@ -1,14 +1,17 @@
 import asyncio
 import base64
+import logging
 
 import pytest
 
 from agent.bench.sandbox import (
     CLAUDE_CODE_VERSION,
     CODEX_VERSION,
+    MODAL_LOGGER,
     NODE_VERSION,
     TRANSCRIPT_MARK,
     TRANSCRIPT_MAX_BYTES,
+    ExecWaitWarningFilter,
     ModalBackend,
     SandboxWorkspace,
     SandboxConfig,
@@ -484,3 +487,36 @@ def test_exit_codes_are_reported_and_only_modals_swallowed_timeout_becomes_a_tim
                 await ws.exec(["sh", "-c", "echo partial; sleep 5"], timeout=0.3)
 
     run(scenario())
+
+
+def test_modal_backend_drops_modals_false_exec_wait_warning():
+    # modal-client logs this for every command running longer than ~3 minutes: it counts its
+    # router's expired 60 s polls (CANCELLED "Timeout expired") as connection failures.
+    false_alarm = (
+        "Cannot retrieve the exit status for exec 1e510004-df36-4cc6-b27d-a356e8bee406 due to "
+        "connection or service errors. The command may have already exited. Retrying after 3 "
+        "consecutive failures. Set MODAL_LOGLEVEL=DEBUG for details."
+    )
+    logger = logging.getLogger(MODAL_LOGGER)
+    seen: list[str] = []
+    handler = logging.Handler()
+    handler.emit = lambda record: seen.append(record.getMessage())
+    level = logger.level
+    logger.addHandler(handler)
+    try:
+        logger.setLevel(logging.WARNING)
+        ModalBackend(modal=object())
+        ModalBackend(modal=object())
+        assert sum(isinstance(f, ExecWaitWarningFilter) for f in logger.filters) == 1
+
+        logger.warning(false_alarm)
+        logger.warning("Task router URL changed during session")
+        assert seen == ["Task router URL changed during session"]
+
+        # MODAL_LOGLEVEL=DEBUG sets modal-client's level to DEBUG: then the warning is kept.
+        logger.setLevel(logging.DEBUG)
+        logger.warning(false_alarm)
+        assert seen[-1] == false_alarm
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(level)

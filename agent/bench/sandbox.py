@@ -31,6 +31,7 @@ import asyncio
 import base64
 import importlib
 import inspect
+import logging
 import math
 import re
 import warnings
@@ -273,6 +274,39 @@ def load_modal() -> Any:
         raise SandboxError("modal is not installed: uv sync --extra bench") from exc
 
 
+# modal-client's logger; logging creates it on first use, whether or not modal is imported.
+MODAL_LOGGER = "modal-client"
+
+
+class ExecWaitWarningFilter(logging.Filter):
+    """Drops modal-client's false "Cannot retrieve the exit status for exec ..." warning.
+
+    modal-client waits for a command with 60 s ``TaskExecWait`` long-polls. grpclib sends that
+    deadline in whole seconds (``59S``), so Modal's router ends each poll on a still-running command
+    after about 59 s, with ``CANCELLED: Timeout expired``. modal-client (``exec_wait`` in
+    ``modal/sandbox/_task_command_router_client.py``; checked in 1.6.1, 1.7.0 and 1.7.1.dev5)
+    excuses only ``DEADLINE_EXCEEDED`` as an expired poll, so it counts each of these as a
+    connection failure and warns at the third: every command that runs longer than about 3 minutes
+    logs the warning once, on a healthy connection. A command that is really lost still fails its
+    exec (``exec_errors``, reported as "agent command lost to the sandbox"). With
+    ``MODAL_LOGLEVEL=DEBUG`` the warning is kept, next to the per-poll detail.
+    """
+
+    PREFIX = "Cannot retrieve the exit status for exec "
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if not record.getMessage().startswith(self.PREFIX):
+            return True
+        return logging.getLogger(MODAL_LOGGER).isEnabledFor(logging.DEBUG)
+
+
+def quiet_exec_wait_warning() -> None:
+    """Install ``ExecWaitWarningFilter`` on modal-client's logger, once per process."""
+    logger = logging.getLogger(MODAL_LOGGER)
+    if not any(isinstance(f, ExecWaitWarningFilter) for f in logger.filters):
+        logger.addFilter(ExecWaitWarningFilter())
+
+
 class SandboxBackend(Protocol):
     """Starts sandboxes from instance images. The sandbox object's ``exec`` returns a process with
     ``stdin.write/write_eof/drain``, ``stdout.read``, ``stderr.read`` and ``wait`` (``-1`` when
@@ -301,6 +335,7 @@ class ModalBackend:
     def __init__(self, config: Optional[SandboxConfig] = None, *, modal: Any = None) -> None:
         self.config = config or SandboxConfig()
         self.modal = modal if modal is not None else load_modal()
+        quiet_exec_wait_warning()
         self.redactor = Redactor()
         self._app: Any = None
         self._app_lock = asyncio.Lock()
