@@ -1,8 +1,14 @@
 \documentclass{article}
 \usepackage[T1]{fontenc}
 \usepackage{iclr2027_conference,times}
+\usepackage{amsmath,amssymb}
 \usepackage{booktabs}
 \usepackage{etoolbox}
+\usepackage{pifont}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds,calc}
 \usepackage[hidelinks]{hyperref}
 
 \title{When the Grading Rule Reverses the Result\\
@@ -14,6 +20,15 @@ in a Coding-Agent Team Evaluation}
 \makeatletter
 \patchcmd{\@maketitle}{Paper under double-blind review}{Workshop manuscript}{}{\PackageError{paper}{Review label changed}{}}
 \makeatother
+
+% Figure colours: agents, verifiers and comparisons that changed between grading rules.
+\definecolor{agentfill}{RGB}{222,235,247}
+\definecolor{verifierfill}{RGB}{253,224,197}
+\definecolor{changed}{RGB}{241,163,64}
+\newcommand{\cmark}{\ding{51}}
+\newcommand{\xmark}{\ding{55}}
+\newcommand{\Rtest}{R_{\mathrm{test}}}
+\newcommand{\Rclean}{R_{\mathrm{clean}}}
 
 \begin{document}
 \maketitle
@@ -52,9 +67,73 @@ average 61.33\%, and a selector with access to the outcomes could reach 70.00\%.
 Both comparisons depend on knowing the outcome of a patch the team could have
 returned instead.
 
-We compare three workflows on the same issues. We count which outcomes change
-when a grader tolerates a rejected patch hunk. We then bound which outcomes
-could have changed when a team chose a later patch over its own first draw.
+We compare one session with two teams of the same model on 48 issues
+(Figure~\ref{fig:design}) and contribute
+\begin{itemize}[nosep, leftmargin=1.2em]
+\item a re-grading in which a clean-apply rule, absent upstream, flips both team differences (Table~\ref{tab:outcomes});
+\item a patch-order replay tracing every rejected hunk to the hidden tests applied first (Figure~\ref{fig:flip});
+\item bounds on what review and selection added over the first patch (Equation~\ref{eq:bounds}), with cost and power.
+\end{itemize}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\scriptsize, >={Stealth[length=3.5pt]},
+  box/.style={draw, rounded corners=2pt, align=center, inner sep=2.5pt, minimum height=5.5mm},
+  agent/.style={box, fill=agentfill},
+  verifier/.style={box, fill=verifierfill},
+  gstep/.style={box, fill=white, text width=29mm},
+  rulebox/.style={box, text width=14mm},
+  lname/.style={font=\scriptsize\bfseries, anchor=west, inner sep=1pt},
+  lane/.style={draw=black!25, rounded corners=3pt, fill=black!3, inner xsep=3pt, inner ysep=2pt},
+  note/.style={font=\tiny, align=center, inner sep=1pt}]
+% Issue
+\node[box, text width=13mm] (issue) at (0.7,0) {Issue text,\\repository at\\base commit $b$};
+% Lanes
+\node[lname] (ls) at (1.8, 1.1) {Solo};
+\node[agent] (sc) at (3.7, 1.1) {Coder};
+\node[lname] (lr) at (1.8, 0) {Review};
+\node[agent] (rc) at (3.7, 0) {Coder};
+\node[verifier] (rv) at (6.8, 0) {Reviewer};
+\node[lname] (lb) at (1.8, -1.1) {Best of 3};
+\node[agent] (bw) at (3.7, -1.1) {3 workers};
+\node[verifier] (bj) at (6.8, -1.1) {Judge};
+\begin{scope}[on background layer]
+  \node[lane, fit=(ls)(sc)(rv.east|-sc)] (Ls) {};
+  \node[lane, fit=(lr)(rc)(rv)] (Lr) {};
+  \node[lane, fit=(lb)(bw)(bj)(rv.east|-bj)] (Lb) {};
+\end{scope}
+\draw[->] (issue.east) -- ++(0.15,0) |- (Ls.west);
+\draw[->] (issue.east) -- (Lr.west);
+\draw[->] (issue.east) -- ++(0.15,0) |- (Lb.west);
+\draw[->] ([yshift=1.5pt]rc.east) -- node[note, above] {patch} ([yshift=1.5pt]rv.west);
+\draw[<-] ([yshift=-1.5pt]rc.east) -- node[note, below] {feedback, $\le$3 attempts} ([yshift=-1.5pt]rv.west);
+\draw[->] (bw) -- node[note, above] {3 patches} node[note, below] {score each 0--10} (bj);
+% Grader
+\node[gstep] (g1) at (10.25, 0.75) {apply hidden tests $T$};
+\node[gstep] (g2) at (10.25, 0) {\texttt{git apply -{}-reject} $p$};
+\node[gstep] (g3) at (10.25, -0.75) {run tests, parse log};
+\draw[->] (g1) -- (g2);
+\draw[->] (g2) -- (g3);
+\begin{scope}[on background layer]
+  \node[lane, fit=(g1)(g2)(g3), inner ysep=4pt, label={[font=\scriptsize\bfseries, inner sep=1pt]above:Grader}] (G) {};
+\end{scope}
+\draw[->] (Ls.east) -- node[note, above] {patch $p$} (Ls.east-|G.west);
+\draw[->] (Lr.east) -- node[note, above] {top score} (G.west);
+\draw[->] (Lb.east) -- node[note, above] {top score,} node[note, below] {first on tie} (Lb.east-|G.west);
+% Outcomes
+\node[rulebox] (ot) at (13.1, 0.6) {test only\\$\Rtest$};
+\node[rulebox] (oc) at (13.1, -0.6) {clean apply\\$\Rclean$};
+\draw[->] (g3.east) -- ++(0.25,0) |- (ot.west);
+\draw[->] (g3.east) -- ++(0.25,0) |- (oc.west);
+\draw[->, dashed] (g2.east) -| node[note, pos=0.42, above] {rejected hunks} (oc.north);
+\end{tikzpicture}
+\caption{The three workflows and the grader. Every role is headless Claude Code
+with Haiku 5.5 (blue: patch authors; orange: verifiers). The grader applies
+the hidden test patch $T$ before the returned patch $p$; the two rules read
+the same test log and differ only in whether a rejected hunk (dashed) blocks
+resolution (Equation~\ref{eq:rules}).}
+\label{fig:design}
+\end{figure}
 
 \section{Paired pilot design}
 
@@ -68,50 +147,65 @@ set before running the three configurations. Ten of the 22 exclusions were
 Rust tasks, so the language mix reflects the validation step.
 
 \paragraph{Generation and selection.}
-Every role used headless Claude Code with Haiku 5.5. Solo ran one session
-with default tools. Review sent a coder's patch to a fresh reviewer. On
-rejection the coder received feedback in its existing session, up to three
-attempts. Best of three ran three workers with the same initial prompt as
-solo and scored their patches separately. Both teams returned the highest
-score and broke ties in generation order. Verifiers received the issue,
-up to 40,000 characters of diff and a checkout with the patch applied.
-They lacked the coder's build output and were instructed to leave the files
-untouched.
-
+Solo ran one session with default tools (Figure~\ref{fig:design}). Review sent
+a coder's patch to a fresh reviewer; on rejection the coder received feedback
+in its existing session. Best of three ran three workers with solo's initial
+prompt. Verifiers received the issue, up to 40,000 characters of diff and a
+checkout with the patch applied, and were told to leave the files untouched.
 Each workflow ran once per issue with a one-hour solve limit and network
-access. Git history ended at the base commit. A usage-limit interruption
-triggered retries across two days. The 144 final records exclude 107 superseded
-ones, including one partially completed solo run.
+access; Git history ended at the base commit. A usage-limit interruption
+triggered retries across two days. The 144 final records exclude 107
+superseded ones, including one partially completed solo run.
 
 \paragraph{Outcomes and uncertainty.}
-Our local grader applied the hidden test patch before the candidate patch. Every designated
-failing test had to pass. A recorded regression failure blocked resolution,
-while a missing regression result did not. The pilot's first published rule
-also required the submission to apply in full. The revised rule tolerated
-hunks rejected only in files touched by the hidden patch. This reproduced
-the \href{https://github.com/microsoft/SWE-bench-Live/blob/62d02936a0726fbf4597b05bd07b09fb99eddae6/evaluation/evaluation.py\#L174-L193}{upstream test-only predicate} on all 144 stored test reports. We designated this rule
-primary after seeing the results. We report paired score intervals \citep{tango1998} and two-sided exact
-McNemar tests, treating issues as independent with no multiplicity adjustment. The audit, cost normalization and power analysis were exploratory.
+Let $\mathcal F$ and $\mathcal P$ be an issue's designated failing and
+regression tests, and $\mathrm{Pass}(p)$, $\mathrm{Fail}(p)$ the tests the log
+reports after the grader applies $T$, then the candidate $p$. A regression
+test missing from the log counts as neither. The two rules are
+\begin{equation}
+\begin{aligned}
+\Rtest(p)&=\mathbf 1\bigl[\mathcal F\subseteq\mathrm{Pass}(p)\ \wedge\ \mathcal P\cap\mathrm{Fail}(p)=\varnothing\bigr],\\
+\Rclean(p)&=\Rtest(p)\cdot\mathbf 1\bigl[\text{no hunk of $p$ is rejected}\bigr].
+\end{aligned}
+\label{eq:rules}
+\end{equation}
+The pilot's first published rule was $\Rclean$. The revised rule tolerated
+hunks rejected only in files touched by $T$, which on all 144 stored test
+reports equals $\Rtest$ and reproduces the
+\href{https://github.com/microsoft/SWE-bench-Live/blob/62d02936a0726fbf4597b05bd07b09fb99eddae6/evaluation/evaluation.py\#L174-L193}{upstream test-only predicate}.
+We designated $\Rtest$ primary after seeing the results. For a team and solo
+on issue $i$, let $d_i=R(p_i^{\mathrm{team}})-R(p_i^{\mathrm{solo}})$, with
+$W$ wins ($d_i=1$) and $L$ losses ($d_i=-1$) among $n=48$ issues. We report
+\begin{equation}
+\hat\Delta=\frac{W-L}{n},\qquad
+p_{\mathrm{exact}}=\min\Bigl\{1,\;2\sum_{k=0}^{\min(W,L)}\binom{W+L}{k}2^{-(W+L)}\Bigr\},
+\label{eq:paired}
+\end{equation}
+the exact McNemar test, with paired score intervals \citep{tango1998},
+treating issues as independent with no multiplicity adjustment. The audit,
+cost normalization and power analysis were exploratory.
 
 \section{Which patches changed the comparison?}
 
-\begin{table}[ht]
+\begin{table}[t]
 \centering
-\caption{Two readings of the same 144 graded patches. A win is an issue only the team resolves in its comparison with solo. Differences and paired 95\% intervals are in percentage points.}
+\caption{Two readings of the same 144 graded patches (Equation~\ref{eq:rules}). A win is an issue only the team resolves. $\hat\Delta$ and paired 95\% intervals are in percentage points; $p$ is the exact McNemar test (Equation~\ref{eq:paired}).}
 \label{tab:outcomes}
 \begin{tabular}{lrrr}
 \toprule
  & Solo & Review & Best of three \\
 \midrule
-Test-only resolutions (of 48) & 27 & 29 & 28 \\
-Wins / losses against solo & --- & 2 / 0 & 2 / 1 \\
-Difference & --- & $+4.2$ & $+2.1$ \\
-Tango 95\% interval & --- & $[-3.6,14.0]$ & $[-7.4,12.3]$ \\
-Exact paired $p$ & --- & 0.50 & 1.00 \\
+\multicolumn{4}{l}{\emph{Test only}, $\Rtest$ (upstream predicate; primary)} \\
+\quad Resolved (of 48) & 27 & 29 & 28 \\
+\quad Wins / losses against solo & --- & 2 / 0 & 2 / 1 \\
+\quad $\hat\Delta$ [Tango 95\%] & --- & $+4.2$ [$-3.6$, $14.0$] & $+2.1$ [$-7.4$, $12.3$] \\
+\quad Exact paired $p$ & --- & 0.50 & 1.00 \\
 \midrule
-Clean-apply resolutions (of 48) & 20 & 19 & 17 \\
-Wins / losses against solo & --- & 3 / 4 & 2 / 5 \\
-Difference & --- & $-2.1$ & $-6.3$ \\
+\multicolumn{4}{l}{\emph{Clean apply}, $\Rclean$ (first published)} \\
+\quad Resolved (of 48) & 20 & 19 & 17 \\
+\quad Wins / losses against solo & --- & 3 / 4 & 2 / 5 \\
+\quad $\hat\Delta$ [Tango 95\%] & --- & $-2.1$ [$-14.6$, $10.2$] & $-6.3$ [$-18.9$, $5.5$] \\
+\quad Exact paired $p$ & --- & 1.00 & 0.45 \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -128,36 +222,90 @@ selected patch changed the expected message in an existing test in a file
 also touched by the hidden patch. That test failed. Omitting the one repository
 that supplied both wins leaves differences of 0.0 and $-2.6$ points.
 
+\begin{figure}[t]
+\centering
+\begin{minipage}[b]{0.52\linewidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize, >={Stealth[length=3.5pt]},
+  file/.style={draw, rounded corners=2pt, align=center, inner sep=2.5pt, minimum height=5.5mm, fill=black!3},
+  ok/.style={draw, rounded corners=2pt, align=center, inner sep=2.5pt, minimum height=5.5mm, fill=agentfill},
+  bad/.style={draw, rounded corners=2pt, align=center, inner sep=2.5pt, minimum height=5.5mm, fill=changed!45}]
+\node[file] (b1) at (0,0.6) {file at $b$};
+\node[ok] (r1) at (4.9,0.6) {\cmark\ applies};
+\draw[->] (b1) -- node[above] {candidate edits $p$} (r1);
+\node[file] (b2) at (0,-0.5) {file at $b$};
+\node[file] (bt) at (2.3,-0.5) {file at $b{+}T$};
+\node[bad] (r2) at (4.9,-0.5) {\xmark\ rejected};
+\draw[->] (b2) -- node[above] {$T$} (bt);
+\draw[->] (bt) -- node[above] {$p$} (r2);
+\node[font=\tiny, anchor=north, align=center] at (r1.south) {61 of 61 file pairs};
+\node[font=\tiny, anchor=north, align=center] at (r2.south) {61 of 61 file pairs};
+\node[font=\scriptsize\itshape, anchor=west] at (-0.6,1.15) {base order};
+\node[font=\scriptsize\itshape, anchor=west] at (-0.6,0.05) {grader order};
+\end{tikzpicture}\\[2pt]
+{\scriptsize (a) Replay on every rejected path}
+\end{minipage}\hfill
+\begin{minipage}[b]{0.46\linewidth}
+\centering
+\begin{tikzpicture}[font=\scriptsize, x=5mm, y=5mm]
+\tikzset{cell/.style={draw=black!40, minimum size=5mm, inner sep=0pt, anchor=center}}
+% \tc{x offset}{column}{row}{value}{fill}; rows top to bottom: loss, tie, win under clean apply
+\newcommand{\tc}[5]{\node[cell, fill=#5] at (#1+#2+0.5, -#3-0.5) {#4};}
+\foreach \xo/\name in {0/Review, 5.2/Best of three} {
+  \node[font=\scriptsize\bfseries] at (\xo+1.5, 1.35) {\name};
+  \foreach \l [count=\j from 0] in {L,T,W} {
+    \node[font=\tiny] at (\xo+\j+0.5, 0.35) {\l};
+    \node[font=\tiny] at (\xo-0.35, -\j-0.5) {\l};
+  }
+}
+\node[font=\tiny, anchor=east] at (-0.6, -1.5) {\rotatebox{90}{clean apply}};
+\node[font=\tiny] at (1.5, 0.85) {test only};
+\node[font=\tiny] at (6.7, 0.85) {test only};
+% Review
+\tc{0}{0}{0}{0}{black!12} \tc{0}{1}{0}{4}{changed} \tc{0}{2}{0}{0}{white}
+\tc{0}{0}{1}{0}{white}    \tc{0}{1}{1}{41}{black!12} \tc{0}{2}{1}{0}{white}
+\tc{0}{0}{2}{0}{white}    \tc{0}{1}{2}{1}{changed}  \tc{0}{2}{2}{2}{black!12}
+% Best of three
+\tc{5.2}{0}{0}{0}{black!12} \tc{5.2}{1}{0}{5}{changed} \tc{5.2}{2}{0}{0}{white}
+\tc{5.2}{0}{1}{1}{changed}  \tc{5.2}{1}{1}{39}{black!12} \tc{5.2}{2}{1}{1}{changed}
+\tc{5.2}{0}{2}{0}{white}    \tc{5.2}{1}{2}{1}{changed}  \tc{5.2}{2}{2}{1}{black!12}
+\end{tikzpicture}\\[2pt]
+{\scriptsize (b) Issues by team-versus-solo outcome}
+\end{minipage}
+\caption{Why the sign flips. (a) On each of the 61 submission--file pairs with
+a rejected hunk (49 submissions), the candidate's edits apply to the base file
+but conflict once the hidden test patch $T$ has edited it. (b) Issues by loss
+(L), tie (T) and win (W) against solo; orange cells changed with the rule. No
+issue moves between loss and win.}
+\label{fig:flip}
+\end{figure}
+
 \paragraph{Why the sign flips.}
 The archives from before and after the rule change contain identical candidate
 patch text, start time and parsed test report for all 144 final submissions.
 Forty-nine submissions across 21 issues had rejected edits, all on paths
-touched by the hidden test patch. To distinguish interference from a candidate patch already broken
-at its base, we replayed Git's patch application on each submission's rejected
-paths. We used the pinned base revision, the dataset's hidden patch and the
-stored candidate. In all 49 cases the candidate edits applied cleanly on the
-base. The hidden patch alone also applied. Applying the same candidate edits
-after the hidden patch reproduced all 61 submission--file rejections. This replay tested
-application on the affected paths only.
+touched by the hidden test patch. To distinguish interference from a candidate
+patch already broken at its base, we replayed Git's patch application on each
+submission's rejected paths with the pinned base revision, the dataset's hidden
+patch and the stored candidate (Figure~\ref{fig:flip}a). Every candidate
+applied cleanly on the base, and so did the hidden patch alone. Applying the
+same candidate edits after the hidden patch reproduced all 61
+submission--file rejections. This replay tested application on the affected
+paths only.
 
 Of those 49 submissions, 28 across 14 issues passed the recorded tests. On
 four issues all three arms gained a resolution, leaving both comparisons
-unchanged. On DuckDB issue 23634 all three passed the tests, but review alone
-had edits rejected in two test configuration files. Its loss became a tie.
-
-Four review losses and one win under clean apply became ties under test-only
-grading. Its two remaining wins were wins under both rules. For best of
-three, five losses and one win became ties, while two ties split into one
-win and one loss. No issue went directly from loss to win. These are changes
-in how fixed submissions score.
+unchanged. On DuckDB issue 23634 all three passed, but review alone had edits
+rejected in two test configuration files, so its loss became a tie.
+Figure~\ref{fig:flip}b counts every change. These are changes in how fixed
+submissions score.
 
 The handling of test files varies across benchmarks. \citet{goel2026overedit}
-treat edits to tests reset by the SWE-bench Verified grader as ungraded.
-Here candidate hunks can survive in files the hidden patch has already edited.
-Manual inspection implicated surviving edits in four of the 60 unresolved
-submissions. We did not re-execute these patches with those edits removed. \citet{yu2025utboost} study how changes
-to test coverage affect benchmark rankings. Both rules in our comparison
-use the same test logs.
+treat edits to tests reset by the SWE-bench Verified grader as ungraded; here
+candidate hunks can survive in files the hidden patch has already edited.
+Manual inspection implicated such edits in four of the 60 unresolved
+submissions, which we did not re-execute without them. \citet{yu2025utboost}
+study how test coverage moves rankings; both of our rules use the same logs.
 
 \paragraph{Which issues can test the requested fix?}
 A single coding pass flagged three patterns. On seven tasks a hidden test
@@ -168,87 +316,95 @@ can be screened using dataset rows before generation. Removing those ten
 tasks leaves each team two resolutions ahead of solo on 38 tasks
 ($+5.3$ points). Removing all 17 leaves each one ahead on 31 ($+3.2$).
 The symbol check uses failure logs, so the last subset conditions on observed
-outcomes. A written rule reproduced the initial labels, but was developed
-with knowledge of them. We have no independent estimate of how many
-problematic tasks it missed.
+outcomes. A written rule reproduced the initial labels but was developed with
+knowledge of them, so how many problematic tasks it missed is unknown.
 
 \section{What the extra calls bought}
 
-\paragraph{Review.}
-The reviewer approved the first patch on 39 issues, including the two wins.
-The coder had used the same first prompt and model as solo. Of 47 final
-approvals, 19 failed the hidden grader, all on issues where every arm failed. The sole final rejection passed.
-The reviewer classified 28 outcomes correctly, compared with 29 for always
-approving. The later rounds consumed 50.4\% of the team's reported model cost.
-
-\paragraph{Selection.}
-The judge tied its top scores on 32 issues and chose the first worker on 29,
-including 25 by tie-break. On \texttt{langchain4j} 5806 it scored all three
-workers nine. On issue 5869 the third worker won outright. The unselected
-first worker's grade on that issue is unknown.
-
 \paragraph{What can the retained patches tell us?}
-Compare each returned patch with that workflow's own first attempt on the
-same issue. Where it returned the first attempt, the two policies agree.
-Among later patches, let $s$ pass and $f$ fail. If all their unseen first
-patches passed, the workflow lost $f$ resolutions. If all failed, it gained
-$s$. This bounds the realized gain on the 48 issues without modeling unseen
-grades.
+Compare each returned patch with that workflow's own first attempt. Let $y_i$
+be the grade of the returned patch and $y_i^{(1)}$ that of the first. Where the
+first attempt was returned, $y_i=y_i^{(1)}$; on the other issues, of which $s$
+passed and $f$ failed, $y_i^{(1)}$ was never graded. The realized gain over
+always returning the first patch is bounded without modeling unseen grades:
+\begin{equation}
+G=\sum_{i=1}^{n}\bigl(y_i-y_i^{(1)}\bigr)=s-\sum_{i\,:\,\text{later}}y_i^{(1)}\ \in\ [-f,\;+s].
+\label{eq:bounds}
+\end{equation}
+Unlike the intervals in Table~\ref{tab:outcomes}, which compare with a separate
+solo run, these bounds concern the same draws (Table~\ref{tab:calls}).
 
-Review returned a later attempt on nine issues (five passed, four failed),
-giving a range of $[-4,+5]$ resolutions. Best of three chose a later worker
-on 19 (12 passed, seven failed), giving $[-7,+12]$. These bounds concern the
-same draws. The intervals in Table~\ref{tab:outcomes} concern a separate
-solo run and uncertainty across issues.
-
-\begin{table}[ht]
+\begin{table}[t]
 \centering
-\caption{Model cost for the 48 final runs per configuration. Multiples use
-unrounded totals. Intervals resample tasks with all three costs kept together.}
-\label{tab:cost}
-\begin{tabular}{lrrr}
+\caption{What the extra calls bought. Verdicts are scored against the
+hidden-test outcome ($\Rtest$) of the returned patch; the judge's
+\texttt{passed} flag did not affect its selection. Cost multiples use
+unrounded totals over the 48 final runs; intervals resample tasks with all
+three costs kept together.}
+\label{tab:calls}
+\begin{tabular}{lrr}
 \toprule
- & Solo & Review & Best of three \\
+ & Review (reviewer) & Best of three (judge) \\
 \midrule
-CLI-reported total (USD) & 2.95 & 4.73 & 7.99 \\
-Multiple of solo & 1.00 & 1.60 & 2.71 \\
-Fixed base-rate total (USD) & 1.31 & 2.45 & 5.16 \\
-Multiple of solo (95\% bootstrap) & 1.00 & 1.86 [1.2, 3.1] & 3.92 [2.9, 5.4] \\
-Tasks costing more than solo at base rates & --- & 44 & 48 \\
+Returned the first patch & 39 & 29 (25 by tie-break) \\
+Returned a later patch: passed $s$ / failed $f$ & 5 / 4 & 12 / 7 \\
+Gain $G$ over own first patch, Equation~\ref{eq:bounds} & $[-4, +5]$ & $[-7, +12]$ \\
+\midrule
+\texttt{passed} on resolved returned patches & 28 of 29 & 27 of 28 \\
+\texttt{passed} on unresolved returned patches & 19 of 19 & 16 of 20 \\
+Top score tied & --- & 32 of 48 \\
+\midrule
+Model cost, multiple of solo: CLI-reported & 1.60 & 2.71 \\
+\quad at fixed base rates [95\% bootstrap] & 1.86 [1.2, 3.1] & 3.92 [2.9, 5.4] \\
+Tasks costing more than solo at base rates & 44 of 48 & 48 of 48 \\
 \bottomrule
 \end{tabular}
 \end{table}
 
+\paragraph{Review and selection.}
+The reviewer approved the first patch on both wins; that coder had used solo's
+first prompt and model. Of 47 final approvals, 19 failed the hidden grader,
+all on issues where every arm failed; the sole final rejection passed. The
+reviewer classified 28 outcomes correctly, against 29 for always approving,
+and its later rounds consumed 50.4\% of the team's reported model cost. The
+judge scored all three workers nine on \texttt{langchain4j} 5806 and chose the
+first by tie-break. On 5869 the third worker won outright; the first worker's
+grade is unknown.
+
 \paragraph{Budget.}
-One unresolved solo run accounts for 47.1\% of that arm's CLI-reported
-charges. Repricing uncached input, cache-read and output at \$0.125, \$0.01 and
-\$0.50 per million tokens yields the base-rate totals in Table~\ref{tab:cost}.
-Both measures exclude sandbox time and superseded runs. Solo always started
-first, so later arms may have benefited from cache reuse. Additional solo
-attempts at the same budget would provide a cost-matched baseline
-\citep{kapoor2025agentsmatter}.
+CLI-reported model cost totalled \$2.95, \$4.73 and \$7.99 for solo, review
+and best of three; one unresolved solo run is 47.1\% of solo's total.
+Repricing uncached input, cache-read and output at \$0.125, \$0.01 and \$0.50
+per million tokens gives \$1.31, \$2.45 and \$5.16 (Table~\ref{tab:calls}).
+Neither measure includes sandbox time or superseded runs. Solo always started
+first, so later arms may have gained from cache reuse. Extra solo attempts at
+equal budget would give a cost-matched baseline \citep{kapoor2025agentsmatter}.
 
 \section{Designing the next comparison}
 
-Two and three discordant issues give little power. Six discordant issues all in one direction are the smallest outcome
-that gives $p<0.05$ in the exact two-sided test. For planning,
-two of the 39 approved first attempts disagreed with solo. This is a selected
-sample. With baseline disagreement $\psi=2/39$, an assumed gain $g$, and
-independent issue-level win and loss probabilities $\psi/2+g$ and $\psi/2$,
-80\% power requires 341 issues for a five-point gain and 124 for ten points.
+The exact two-sided test needs six discordant issues, all in one direction,
+for $p<0.05$; the pilot had two and three. For planning, two of the 39
+approved first attempts disagreed with solo, a selected sample. With baseline
+disagreement $\psi=2/39$ and an assumed gain $g$, we model independent issues with
+\begin{equation}
+\Pr(d_i=+1)=\tfrac{\psi}{2}+g,\qquad \Pr(d_i=-1)=\tfrac{\psi}{2},\qquad \Pr(d_i=0)=1-\psi-g.
+\label{eq:power}
+\end{equation}
+Under this model, 80\% power for Equation~\ref{eq:paired} at the 0.05 level
+requires 341 issues for a five-point gain and 124 for ten points.
 Repository clustering and uncertainty in $\psi$ limit these projections.
 
 A repeat should grade the first patch, then fork it into a guided revision
 and an equal-budget unguided revision to isolate the value of the feedback.
-For selection, grading every candidate makes the random-choice baseline the
-mean of their grades and the oracle their maximum within each issue.
-\citet{yang2026anytime} demonstrate how to replay intermediate patches against
-hidden tests. Preserve those patches and their environments, fix the grader
-before sampling, and repeat solo independently to estimate run variability.
-Our pilot covers one model and one harness. Public fixes, open network access
-and missing tool transcripts limit claims about unseen tasks. On the recorded
-issues, review moved ahead when earlier losses became ties. Its two surviving
-wins required no revision.
+Grading every candidate makes the random-choice baseline the mean of their
+grades and the oracle their maximum within each issue; \citet{yang2026anytime}
+show how to replay intermediate patches against hidden tests. Preserve those
+patches and their environments, fix the grader before sampling, and repeat
+solo independently to estimate run variability.
+Our pilot covers one model and one harness, and public fixes, open network
+access and missing tool transcripts limit claims about unseen tasks. On the
+recorded issues, review moved ahead when earlier losses became ties; its two
+surviving wins required no revision.
 
 \bibliography{references}
 \bibliographystyle{iclr2027_conference}
