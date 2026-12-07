@@ -1,8 +1,8 @@
 # ICLR 2027 workshop manuscript
 
-[Anonymous four-page PDF](paper.pdf) · [Editable manuscript](paper.tex)
+[Anonymous PDF](paper.pdf), four pages plus references · [Editable manuscript](paper.tex)
 
-The paper reanalyzes the October pilot. The [long version](../../docs/paper/index.md) documents the full analysis and data provenance. The PDF is the reviewer-facing file.
+The paper reanalyzes the October pilot. The [long version](../../docs/paper/index.md) documents the full analysis and data provenance. The PDF is the reviewer-facing file. Its two figures (the workflow and grader diagram, and the patch-order replay with the outcome transitions) are drawn in TikZ inside `paper.tex`, with counts copied from `paired_reanalysis.py` and `docs/paper/numbers.json`.
 
 ## Build
 
