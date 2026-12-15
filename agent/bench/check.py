@@ -118,17 +118,19 @@ def _tally(status: dict[str, str]) -> dict[str, tuple[int, int, int]]:
 
 
 def unstable(*runs: dict[str, str]) -> tuple[frozenset[str], frozenset[str]]:
-    """(names, keys) that differ between runs of the same commit. A name differs if its status
-    does or if only some runs report it; a key differs if the names under it that not every run
-    reports (renamed cases) have different counts. A flaky case among names every run reports
-    leaves the rest of its key in the comparison."""
+    """(names, keys) that differ between runs of the same commit. A key differs if the names under
+    it that not every run reports (renamed cases) have different counts or statuses; a name differs
+    if every run reports it with different statuses, or if it is a renamed case under such a key.
+    A renamed case whose key holds steady is not unstable: count matching in ``compare`` handles it,
+    so deleting it is still caught. A flaky case among names every run reports leaves the rest of
+    its key in the comparison."""
     if len(runs) < 2:
         return frozenset(), frozenset()
     common = set(runs[0]).intersection(*runs[1:])
-    every = set().union(*runs)
-    names = {n for n in every - common} | {n for n in common if len({r[n] for r in runs}) > 1}
     tallies = [_tally({n: s for n, s in r.items() if n not in common}) for r in runs]
     keys = {k for k in set().union(*tallies) if len({t.get(k) for t in tallies}) > 1}
+    names = {n for n in common if len({r[n] for r in runs}) > 1}
+    names |= {n for r in runs for n in r if n not in common and stable_key(n) in keys}
     return frozenset(names), frozenset(keys)
 
 
@@ -180,10 +182,13 @@ def compare(
         n_passed = sum(_passed(now[x]) for x in n)
         n_not_passed = sorted(x for x in n if not _passed(now[x]))
         if n_passed < len(b_passed):
-            if len(n_not_passed) > b_not_passed:
+            newly_not_passed = len(n_not_passed) - b_not_passed
+            if newly_not_passed > 0:
                 # The renamed cases that ran without passing; failures first, as they say most.
                 failing = [x for x in n_not_passed if _failed(now[x])]
                 regressed += failing or n_not_passed
+                # Passes lost beyond those cases no longer ran.
+                vanished += b_passed[: len(b_passed) - n_passed - newly_not_passed]
             else:
                 vanished += b_passed[: len(b_passed) - n_passed]
         else:
@@ -218,10 +223,11 @@ def summarize(base: SuiteRun, now: SuiteRun) -> tuple[bool, str]:
     attempted = base.runs
     finished = 1 + len(base.reruns)
     if base.unstable_names or base.unstable_keys:
+        flaky = sum(1 for n in base.unstable_names if n in base.status)  # as named in the first run
         groups = f" and {len(base.unstable_keys)} groups of renamed cases" if base.unstable_keys else ""
         text += (
-            f"{len(base.unstable_names)} tests{groups} gave different results across {finished} runs "
-            "of the base commit and are ignored.\n"
+            f"{flaky} tests{groups} gave different results across {finished} runs of the base "
+            "commit and are ignored.\n"
         )
     if finished < attempted:
         text += (

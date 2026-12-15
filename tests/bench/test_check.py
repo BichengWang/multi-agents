@@ -306,6 +306,26 @@ def test_random_cases_that_regroup_between_base_runs_make_their_key_unstable():
     assert compare(first, passing(NUNIT + "RandomTest(4,0.2d,Event)"), names, keys) == ([], [], [])
 
 
+def test_deleting_a_test_whose_name_changes_every_run_is_caught_with_two_base_runs():
+    guid1, guid2 = "2948b89a-4f0d-4fdd-b959-e8c3768f2a8c", "d5b3e943-b29a-4ce8-b747-86dd302d834b"
+    first = passing(ORCHARD.format(guid1), NUNIT + "RandomArgsAreIndependent(0.1d,0.2d)", "other")
+    second = passing(ORCHARD.format(guid2), NUNIT + "RandomArgsAreIndependent(0.3d,0.4d)", "other")
+    names, keys = unstable(first, second)
+    assert names == set() and keys == set()  # renamed, but the same tests
+    base = SuiteRun(first, "", True, 1.0, reruns=(second,), runs=2)
+    passed, text = summarize(base, SuiteRun(passing("other"), "", True, 1.0))
+    assert not passed and "2 no longer run" in text and "ignored" not in text
+    # Renamed again, nothing deleted: passes.
+    third = passing(ORCHARD.format("0b9f3c1e-5a7d-4e2b-9c8f-1d2e3f4a5b6c"), NUNIT + "RandomArgsAreIndependent(0.5d,0.6d)", "other")
+    assert summarize(base, SuiteRun(third, "", True, 1.0))[0]
+
+
+def test_a_key_that_both_fails_and_loses_cases_reports_both():
+    base = passing("T.X(1)", "T.X(2)", "T.X(3)")
+    now = {"T.X(4)": "PASSED", "T.X(5)": "FAILED"}
+    assert compare(base, now) == (["T.X(5)"], ["T.X(1)"], [])
+
+
 def test_class_names_in_parentheses_stay_part_of_the_key():
     a, b, c = "test_save (app.tests.A)", "test_save (app.tests.B)", "test_save (app.tests.C)"
     assert stable_key(a) == a and stable_key("testFoo(com.pkg.FooTest)") == "testFoo(com.pkg.FooTest)"
