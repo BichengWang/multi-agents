@@ -35,9 +35,9 @@ class CheckResult:
     duration_s: float
     # Per-test results, when the check parses a test log (the benchmark's suite check): test name ->
     # status for the patched run (``patched``), the base-commit runs stored as differences
-    # (``base_deltas``; ``agent.bench.check.stored_runs`` restores them), and the stable keys left
-    # out of the comparison as unstable (``unstable``). Kept so records can be rescored offline;
-    # never shown to agents.
+    # (``base_deltas``; ``agent.bench.check.stored_runs`` restores them), and the names and keys
+    # left out of the comparison as unstable (``unstable_names``, ``unstable_keys``). Kept so
+    # records can be rescored offline; never shown to agents.
     tests: Optional[dict[str, Any]] = None
 
     def to_dict(self) -> dict[str, Any]:

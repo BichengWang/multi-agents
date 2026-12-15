@@ -15,11 +15,12 @@ team in the run; the first check runs them alongside the candidate.
 Tests are matched by name, and the names left unmatched on either side by a *stable key*: many
 suites put values in test names that change on every run (nunit's random arguments, per-run GUIDs,
 cargo build hashes, doctest line numbers). ``stable_key`` replaces GUIDs and hashes and drops what
-is inside parentheses, so a renamed case finds its counterpart; unmatched names are compared by
-their counts per key, so a removed case or a renamed case that now fails is still caught. A case
-whose arguments changed, with the count unchanged and nothing failing, is not. The base commit runs
-twice (``baseline_runs``); keys whose counts differ between the runs are unstable and left out of
-the comparison. Every check records the full per-test results (``CheckResult.tests``).
+is inside parentheses that hold arguments, so a renamed case finds its counterpart; unmatched names
+are compared by their counts per key, so a removed case or a renamed case that now fails is still
+caught. A case whose arguments changed, with the count unchanged and nothing newly failing, is not.
+The base commit runs twice (``baseline_runs``): a name whose status differs between the runs, or
+that only some runs report, is unstable and left out, and so is a key whose renamed cases differ in
+count between the runs. Every check records the full per-test results (``CheckResult.tests``).
 
 Agents see the check's summary and the tail of its log: the same output running the project's tests
 themselves would give. They never see the hidden tests, ``FAIL_TO_PASS`` / ``PASS_TO_PASS`` or the
@@ -29,6 +30,7 @@ grader's output.
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 from collections.abc import Collection
 from collections import defaultdict
@@ -46,6 +48,7 @@ from .sandbox import SandboxBackend
 SUITE_CHECK = "the project's test suite (no new failures against the base commit)"
 CHECK_TIMEOUT_S = 3600.0
 MAX_NAMES = 20
+logger = logging.getLogger(__name__)
 BASELINE_RUNS = 2
 PATCH_PATH = "/tmp/bench-pred.diff"
 
@@ -61,10 +64,12 @@ class SuiteRun:
     applied: bool
     duration_s: float
     timed_out: bool = False
-    # Base commit only: the other runs' results, the keys whose counts differed between runs, and
-    # how many runs were attempted (fewer reruns than ``runs - 1`` means some failed).
+    # Base commit only: the other runs' results; the names and the keys that differed between the
+    # runs (see ``unstable``); how many runs were attempted (fewer reruns than ``runs - 1`` means
+    # some failed).
     reruns: tuple[dict[str, str], ...] = ()
-    unstable: frozenset[str] = field(default_factory=frozenset)
+    unstable_names: frozenset[str] = field(default_factory=frozenset)
+    unstable_keys: frozenset[str] = field(default_factory=frozenset)
     runs: int = 1
 
 
@@ -73,24 +78,33 @@ _GUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}
 # 16-character metadata hashes (`unroll-9aac0c5bc11da85b`), the only kind found in the stored runs.
 # Shorter hex runs are left alone: `test_decode_cafe1234` is a name, not a build artifact.
 _HASH = re.compile(r"(?<![0-9A-Za-z])(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{16,}(?![0-9A-Za-z])")
-# Innermost parentheses: parameter lists and doctest `(line N)`.
-_PARENS = re.compile(r"\([^()]*\)")
-_HOLE = "\x00"
+# Innermost parentheses. They are dropped when they hold arguments (a digit, a quote or a comma:
+# parameter lists, doctest `(line N)`), and kept when they hold a name, as JUnit 4's
+# `test(com.pkg.Class)` and unittest's `test_x (app.tests.A)` do.
+_PARENS = re.compile(r"\(([^()]*)\)")
+_ARGUMENTS = re.compile(r"[0-9\"',\x00]")
+_HOLE, _OPEN, _CLOSE = "\x00", "\x01", "\x02"
 
 
 @lru_cache(maxsize=1 << 17)
 def stable_key(name: str) -> str:
-    """``name`` with what changes between runs replaced: GUIDs, hex hashes, and everything inside
-    parentheses. Parameter lists go whole, not just their numbers: nunit draws random enum
+    """``name`` with what changes between runs replaced: GUIDs, hex hashes, and argument lists in
+    parentheses. Argument lists go whole, not just their numbers: nunit draws random enum
     arguments too (``RandomTest(171,0.10d,Field)``), so even the count of cases per enum value
     changes from run to run; doctest ``(line N)`` moves when a patch edits the file."""
+
+    def one(match: re.Match[str]) -> str:
+        inner = match.group(1)
+        return _HOLE if _ARGUMENTS.search(inner) else _OPEN + inner + _CLOSE
+
     key = _GUID.sub("<guid>", name)
-    while True:  # innermost first, so nested parentheses collapse into the outer pair
-        collapsed = _PARENS.sub(_HOLE, key)
-        if collapsed == key:
+    while True:  # innermost first; a dropped inner list makes its outer pair an argument list
+        replaced = _PARENS.sub(one, key)
+        if replaced == key:
             break
-        key = collapsed
-    return _HASH.sub("<hash>", key).replace(_HOLE, "(…)")
+        key = replaced
+    key = _HASH.sub("<hash>", key)
+    return key.replace(_HOLE, "(…)").replace(_OPEN, "(").replace(_CLOSE, ")")
 
 
 def _tally(status: dict[str, str]) -> dict[str, tuple[int, int, int]]:
@@ -103,11 +117,19 @@ def _tally(status: dict[str, str]) -> dict[str, tuple[int, int, int]]:
     return out
 
 
-def unstable_keys(*runs: dict[str, str]) -> frozenset[str]:
-    """Keys whose counts differ between runs of the same commit."""
-    tallies = [_tally(r) for r in runs]
-    keys = set().union(*tallies) if tallies else set()
-    return frozenset(k for k in keys if len({t.get(k) for t in tallies}) > 1)
+def unstable(*runs: dict[str, str]) -> tuple[frozenset[str], frozenset[str]]:
+    """(names, keys) that differ between runs of the same commit. A name differs if its status
+    does or if only some runs report it; a key differs if the names under it that not every run
+    reports (renamed cases) have different counts. A flaky case among names every run reports
+    leaves the rest of its key in the comparison."""
+    if len(runs) < 2:
+        return frozenset(), frozenset()
+    common = set(runs[0]).intersection(*runs[1:])
+    every = set().union(*runs)
+    names = {n for n in every - common} | {n for n in common if len({r[n] for r in runs}) > 1}
+    tallies = [_tally({n: s for n, s in r.items() if n not in common}) for r in runs]
+    keys = {k for k in set().union(*tallies) if len({t.get(k) for t in tallies}) > 1}
+    return frozenset(names), frozenset(keys)
 
 
 def _passed(status: str) -> bool:
@@ -119,32 +141,37 @@ def _failed(status: str) -> bool:
 
 
 def compare(
-    base: dict[str, str], now: dict[str, str], ignore: Collection[str] = ()
+    base: dict[str, str],
+    now: dict[str, str],
+    ignore: Collection[str] = (),
+    ignore_keys: Collection[str] = (),
 ) -> tuple[list[str], list[str], list[str]]:
     """Names of (tests that passed at the base commit and now fail, ... that no longer run, new
     tests that fail). A name on both sides is compared directly. The names left over on either side
     are grouped by stable key, so a test renamed by a volatile token meets its counterpart; per key,
     fewer passes than at the base commit is a regression if more cases ran without passing than did
     there (failed or skipped), else the missing passes no longer run, and with no passes lost,
-    failures beyond the base commit's non-passing cases are new failures. Keys in ``ignore``
-    (unstable at the base commit) are skipped. On names that keep their spelling between runs this
-    is exact-name matching."""
+    failures beyond the base commit's non-passing cases are new failures (a skipped case renamed
+    into a failing one counts as the same case). Names in ``ignore`` and leftover names under keys
+    in ``ignore_keys`` (unstable at the base commit) are skipped. When no leftover names share a
+    key, this is exact-name matching."""
     regressed: list[str] = []
     vanished: list[str] = []
     new_failures: list[str] = []
     left_base: dict[str, list[str]] = defaultdict(list)
     left_now: dict[str, list[str]] = defaultdict(list)
     for name, status in base.items():
-        key = stable_key(name)
-        if key in ignore:
+        if name in ignore:
             continue
         if name not in now:
-            left_base[key].append(name)
+            key = stable_key(name)
+            if key not in ignore_keys:
+                left_base[key].append(name)
         elif _passed(status) and not _passed(now[name]):
             regressed.append(name)
     for name in now.keys() - base.keys():
         key = stable_key(name)
-        if key not in ignore:
+        if name not in ignore and key not in ignore_keys:
             left_now[key].append(name)
     for key in left_base.keys() | left_now.keys():
         b, n = left_base.get(key, []), left_now.get(key, [])
@@ -154,7 +181,9 @@ def compare(
         n_not_passed = sorted(x for x in n if not _passed(now[x]))
         if n_passed < len(b_passed):
             if len(n_not_passed) > b_not_passed:
-                regressed += n_not_passed
+                # The renamed cases that ran without passing; failures first, as they say most.
+                failing = [x for x in n_not_passed if _failed(now[x])]
+                regressed += failing or n_not_passed
             else:
                 vanished += b_passed[: len(b_passed) - n_passed]
         else:
@@ -174,7 +203,9 @@ def summarize(base: SuiteRun, now: SuiteRun) -> tuple[bool, str]:
     """The verdict and the summary shown to the agents."""
     if not now.applied:
         return False, "The patch did not apply to a clean checkout of the base commit.\n"
-    regressed, vanished, new_failures = compare(base.status, now.status, base.unstable)
+    regressed, vanished, new_failures = compare(
+        base.status, now.status, base.unstable_names, base.unstable_keys
+    )
     counts: dict[str, int] = {}
     for s in now.status.values():
         key = "passed" if _passed(s) else "failed" if _failed(s) else "skipped"
@@ -186,10 +217,11 @@ def summarize(base: SuiteRun, now: SuiteRun) -> tuple[bool, str]:
     )
     attempted = base.runs
     finished = 1 + len(base.reruns)
-    if base.unstable:
+    if base.unstable_names or base.unstable_keys:
+        groups = f" and {len(base.unstable_keys)} groups of renamed cases" if base.unstable_keys else ""
         text += (
-            f"{len(base.unstable)} tests (grouped by name, ignoring arguments) gave different results "
-            f"across {finished} runs of the base commit and are ignored.\n"
+            f"{len(base.unstable_names)} tests{groups} gave different results across {finished} runs "
+            "of the base commit and are ignored.\n"
         )
     if finished < attempted:
         text += (
@@ -264,15 +296,21 @@ class SuiteChecks:
             *(self.run(task, "") for _ in range(self.baseline_runs)), return_exceptions=True
         )
         good = [r for r in results if isinstance(r, SuiteRun) and not r.timed_out and r.status]
+        errors = [r for r in results if isinstance(r, BaseException)]
         if not good:
-            for r in results:
-                if isinstance(r, BaseException):
-                    raise r
-            return results[0]  # type: ignore[return-value]
+            # A timeout is cached as before (every check then reports it); only errors are retried.
+            timed_out = [r for r in results if isinstance(r, SuiteRun) and r.timed_out]
+            if timed_out or not errors:
+                return timed_out[0] if timed_out else results[0]  # type: ignore[return-value]
+            raise errors[0]
+        for exc in errors:
+            logger.warning("%s: a base-commit run failed and was dropped: %r", task.task_id, exc)
         first, others = good[0], good[1:]
         reruns = tuple(r.status for r in others)
-        unstable = await asyncio.to_thread(unstable_keys, first.status, *reruns)
-        return replace(first, reruns=reruns, unstable=unstable, runs=self.baseline_runs)
+        names, keys = await asyncio.to_thread(unstable, first.status, *reruns)
+        return replace(
+            first, reruns=reruns, unstable_names=names, unstable_keys=keys, runs=self.baseline_runs
+        )
 
     async def run(self, task: BenchTask, patch: str) -> SuiteRun:
         """The visible test suite with ``patch`` applied (none for the base commit)."""
@@ -316,7 +354,8 @@ def _tests(base: SuiteRun, now: SuiteRun) -> dict:
     return {
         "patched": now.status,
         "base_deltas": [_delta(a, b) for a, b in zip(runs, runs[1:])],
-        "unstable": sorted(base.unstable),
+        "unstable_names": sorted(base.unstable_names),
+        "unstable_keys": sorted(base.unstable_keys),
     }
 
 

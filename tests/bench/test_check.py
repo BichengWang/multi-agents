@@ -1,5 +1,6 @@
 import asyncio
 import json
+from types import SimpleNamespace
 from dataclasses import replace
 
 from agent.bench.check import (
@@ -11,7 +12,7 @@ from agent.bench.check import (
     stable_key,
     stored_runs,
     summarize,
-    unstable_keys,
+    unstable,
 )
 from agent.bench.dataset import BenchTask, GradingSpec
 from agent.bench.sandbox import ModalBackend, SandboxConfig
@@ -281,11 +282,41 @@ def test_real_regressions_in_december_still_fail():
 
 
 def test_tests_that_differ_between_base_runs_are_ignored():
-    first = passing("a::stable", "a::flaky")
+    first = passing("a::stable", "a::flaky", "a::sometimes")
     second = {"a::stable": "PASSED", "a::flaky": "FAILED"}
-    unstable = unstable_keys(first, second)
-    assert unstable == {"a::flaky"}
-    assert compare(first, {"a::stable": "PASSED"}, unstable) == ([], [], [])
+    names, keys = unstable(first, second)
+    assert names == {"a::flaky", "a::sometimes"} and keys == {"a::sometimes"}
+    assert compare(first, {"a::stable": "PASSED"}, names, keys) == ([], [], [])
+
+
+def test_one_flaky_case_does_not_hide_its_siblings():
+    first = passing("T.Add(1,2)", "T.Add(2,3)", "T.Add(9,9)")
+    second = {**first, "T.Add(9,9)": "FAILED"}
+    names, keys = unstable(first, second)
+    assert names == {"T.Add(9,9)"} and keys == set()
+    now = {**first, "T.Add(1,2)": "FAILED", "T.Add(9,9)": "FAILED"}
+    assert compare(first, now, names, keys) == (["T.Add(1,2)"], [], [])
+
+
+def test_random_cases_that_regroup_between_base_runs_make_their_key_unstable():
+    first = passing(NUNIT + "RandomTest(1,0.5d,Field)", NUNIT + "RandomTest(2,0.7d,Event)")
+    second = passing(NUNIT + "RandomTest(3,0.1d,Field)")
+    names, keys = unstable(first, second)
+    assert keys == {NUNIT + "RandomTest(…)"}
+    assert compare(first, passing(NUNIT + "RandomTest(4,0.2d,Event)"), names, keys) == ([], [], [])
+
+
+def test_class_names_in_parentheses_stay_part_of_the_key():
+    a, b, c = "test_save (app.tests.A)", "test_save (app.tests.B)", "test_save (app.tests.C)"
+    assert stable_key(a) == a and stable_key("testFoo(com.pkg.FooTest)") == "testFoo(com.pkg.FooTest)"
+    assert compare(passing(a, b), passing(b, c)) == ([], [a], [])
+    assert stable_key('T(a: f(x), b: 1)') == "T(…)" and stable_key("T(f(x))") == "T(f(x))"
+
+
+def test_a_renamed_case_reported_as_regressed_is_one_that_failed():
+    base = passing("T.X(1)", "T.X(2)")
+    now = {"T.X(3)": "SKIPPED", "T.X(4)": "FAILED"}
+    assert compare(base, now)[0] == ["T.X(4)"]
 
 
 def test_a_check_records_every_test_result(tmp_path):
@@ -296,17 +327,17 @@ def test_a_check_records_every_test_result(tmp_path):
     assert patched["notes::test_notes"] == "fail" and patched["calc::test_keep"] == "pass"
     assert len(base) == 2 and all(run["notes::test_notes"] == "pass" for run in base)
     assert base[0] == base[1] and tests["base_deltas"][1] == {}  # identical runs cost nothing
-    assert tests["unstable"] == []
+    assert tests["unstable_names"] == [] and tests["unstable_keys"] == []
 
 
 def test_stored_runs_restore_every_base_run_from_its_differences():
     now = {"a": "pass", "b": "fail", "new": "fail"}
     first = {"a": "pass", "b": "pass", "gone": "pass"}
     second = {"a": "skip", "b": "pass", "gone": "pass", "extra": "pass"}
-    base = SuiteRun(first, "", True, 1.0, reruns=(second,), unstable=frozenset({"a"}))
+    base = SuiteRun(first, "", True, 1.0, reruns=(second,), unstable_names=frozenset({"a"}))
     tests = json.loads(json.dumps(_tests(base, SuiteRun(now, "", True, 1.0))))  # as stored
     assert stored_runs(tests) == (now, [first, second])
-    assert tests["unstable"] == ["a"]
+    assert tests["unstable_names"] == ["a"] and tests["unstable_keys"] == []
 
 
 def _exact_compare(base, now):
@@ -356,7 +387,7 @@ def _baseline_with(results, runs=2):
                 raise r
             return r
 
-    return asyncio.run(Scripted()._run_baseline(None))
+    return asyncio.run(Scripted()._run_baseline(SimpleNamespace(task_id="t-1")))
 
 
 def _suite(status, timed_out=False):
@@ -375,12 +406,14 @@ def test_a_failed_or_timed_out_rerun_is_dropped_not_fatal():
 
 def test_a_baseline_with_no_usable_run_fails_as_before():
     try:
-        _baseline_with([RuntimeError("first"), _suite({}, timed_out=True)])
+        _baseline_with([RuntimeError("first"), RuntimeError("second")])
     except RuntimeError as exc:
         assert str(exc) == "first"
     else:
         raise AssertionError("expected the first failure")
     assert _baseline_with([_suite({}, timed_out=True), _suite({}, timed_out=True)]).timed_out
+    # A timeout with an error is still a timeout (cached), not an error retried by every check.
+    assert _baseline_with([_suite({}, timed_out=True), RuntimeError("x")]).timed_out
 
 
 def test_the_artifact_copy_leaves_out_per_test_results(tmp_path):
@@ -388,10 +421,15 @@ def test_the_artifact_copy_leaves_out_per_test_results(tmp_path):
     from agent.bench.run import _write_artifacts
 
     check = {"passed": True, "output_tail": "ok", "tests": {"patched": {"a": "pass"}}}
-    meta = {"check": dict(check), "candidates": [{"candidate": 1, "patch": "p", "check": dict(check)}]}
+    meta = {
+        "check": dict(check),
+        "candidates": [{"candidate": 1, "patch": "p", "check": dict(check)}],
+        "check_before_fix": dict(check),
+    }
     _write_artifacts(tmp_path, Redactor(host_env=False), "best", "t-1", "p", TeamResult("p", [], 0.0, meta), "")
     (runs,) = tmp_path.rglob("runs.json")
     stored = json.loads(runs.read_text())["meta"]
     assert "tests" not in stored["check"] and "tests" not in stored["candidates"][0]["check"]
+    assert "tests" not in stored["check_before_fix"]
     assert stored["check"]["output_tail"] == "ok"
     assert "tests" in meta["check"]  # the record itself keeps them
