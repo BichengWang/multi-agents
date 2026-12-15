@@ -1,7 +1,7 @@
 import asyncio
 from dataclasses import replace
 
-from agent.bench.check import SUITE_CHECK, SuiteChecks, compare
+from agent.bench.check import SUITE_CHECK, SuiteChecks, compare, stable_key, unstable_keys
 from agent.bench.dataset import BenchTask, GradingSpec
 from agent.bench.sandbox import ModalBackend, SandboxConfig
 from agent.teams import CodingTask, SoloTeam
@@ -62,7 +62,7 @@ def test_compare_ignores_tests_that_already_failed_and_counts_vanished_ones():
     assert compare(base, now) == (["a"], ["c"], ["e"])
 
 
-def test_a_fix_that_breaks_nothing_passes_and_the_base_commit_runs_once(tmp_path):
+def test_a_fix_that_breaks_nothing_passes_and_the_base_commit_runs_once_per_task(tmp_path):
     env = Env(tmp_path)
     good, other = env.check(env.patch({"calc.py": FIXED}), env.patch({"calc.py": FIXED, "x.txt": "x\n"}))
 
@@ -70,8 +70,9 @@ def test_a_fix_that_breaks_nothing_passes_and_the_base_commit_runs_once(tmp_path
     assert "3 tests ran: 2 passed, 1 failed, 0 skipped" in good.output_tail
     assert "0 newly failing, 0 no longer run, 0 new tests failing" in good.output_tail
     assert other.passed
-    # Base commit once plus one sandbox per patch; all clean grading sandboxes, all terminated.
-    assert len(env.modal.sandboxes) == 3 and all(sb.terminated for sb in env.modal.sandboxes)
+    # Base commit twice (to find unstable tests) plus one sandbox per patch; all clean grading
+    # sandboxes, all terminated.
+    assert len(env.modal.sandboxes) == 4 and all(sb.terminated for sb in env.modal.sandboxes)
     assert all(c["image"].commands == [] and not c.get("secrets") for c in env.modal.created)
 
 
@@ -136,7 +137,7 @@ def test_teams_sharing_a_task_share_its_base_commit_run(tmp_path):
 
     first, second = asyncio.run(go())
     assert first.passed and second.passed
-    assert len(env.modal.sandboxes) == 3  # one base-commit run, one per team's patch
+    assert len(env.modal.sandboxes) == 4  # two base-commit runs, one per team's patch
 
 
 def test_the_solo_team_records_the_suite_check(tmp_path):
@@ -158,3 +159,100 @@ def test_the_solo_team_records_the_suite_check(tmp_path):
     team = SoloTeam(Worker(), check=env.checks.for_task(env.task))
     result = asyncio.run(team.solve(CodingTask("t", "fix it"), Workspace()))
     assert isinstance(result, TeamResult) and result.meta["check"]["passed"] is True
+
+
+# Stable test keys. Names below are from the December 2026 check rerun
+# (results/2026-12-haiku-check), where exact matching failed patches whose tests had only been renamed.
+NUNIT = "nunit.framework.tests-net10.0.xml::NUnit.Framework.Tests.Attributes.CombinatorialTests."
+ORCHARD = (
+    'OrchardCore.Tests.OrchardCore.Queries.SqlParserTests.Parse_JoinClause_Succeeds(sql: "select a '
+    'from b inner join c on b.b1 = c.c1 and b."···, expectedSql: "SELECT [a] FROM [tp_b]"···) '
+    "[OrchardCore.Tests#{}]"
+)
+CUDA = "root-workspace::tests/unroll.rs@target/debug/deps/unroll-{}::nested_outer_full_unroll_clones_the_inner_loop"
+DOCTEST = "Doc-tests bindgen::bindgen/lib.rs - CargoCallbacks (line {})"
+
+
+def passing(*names):
+    return {n: "PASSED" for n in names}
+
+
+def test_nunit_random_arguments_map_to_one_key_and_a_rerun_with_new_values_passes():
+    base = passing(NUNIT + "RandomTest(171,0.1047391295920774d,GenericParameter)",
+                   NUNIT + "RandomArgsAreIndependent(0.5541716080876866d,0.6559182166382289d)")
+    now = passing(NUNIT + "RandomTest(57,0.563189945911611d,GenericParameter)",
+                  NUNIT + "RandomArgsAreIndependent(0.15949745111144d,0.497329373609894d)")
+    assert stable_key(NUNIT + "RandomTest(171,0.1047391295920774d,GenericParameter)") == (
+        NUNIT + "RandomTest(#,#,GenericParameter)"
+    )
+    assert compare(base, now) == ([], [], [])
+
+
+def test_a_removed_parametrized_case_is_still_caught():
+    base = passing(NUNIT + "RandomTest(1,0.5d,Event)", NUNIT + "RandomTest(2,0.7d,Event)")
+    now = passing(NUNIT + "RandomTest(3,0.1d,Event)")
+    assert compare(base, now) == ([], [NUNIT + "RandomTest(#,#,Event)"], [])
+
+
+def test_one_of_several_cases_under_a_key_now_failing_is_a_regression():
+    base = passing(NUNIT + "RandomTest(1,0.5d,Event)", NUNIT + "RandomTest(2,0.7d,Event)")
+    now = {NUNIT + "RandomTest(8,0.2d,Event)": "PASSED", NUNIT + "RandomTest(9,0.3d,Event)": "FAILED"}
+    assert compare(base, now) == ([NUNIT + "RandomTest(#,#,Event)"], [], [])
+
+
+def test_a_new_failing_case_under_an_existing_key_is_a_new_failure():
+    base = passing(NUNIT + "RandomTest(1,0.5d,Event)")
+    now = {NUNIT + "RandomTest(2,0.5d,Event)": "PASSED", NUNIT + "RandomTest(3,0.5d,Event)": "FAILED"}
+    assert compare(base, now) == ([], [], [NUNIT + "RandomTest(#,#,Event)"])
+
+
+def test_per_run_guids_are_ignored():
+    base = passing(ORCHARD.format("2948b89a-4f0d-4fdd-b959-e8c3768f2a8c"))
+    now = passing(ORCHARD.format("d5b3e943-b29a-4ce8-b747-86dd302d834b"))
+    assert compare(base, now) == ([], [], [])
+
+
+def test_cargo_build_hashes_are_ignored_but_words_are_not():
+    assert compare(passing(CUDA.format("9aac0c5bc11da85b")), passing(CUDA.format("0f31c2e7a9d84b16"))) == ([], [], [])
+    assert stable_key("tests::test_feedback_added") == "tests::test_feedback_added"
+    assert stable_key("issue_12345678") == "issue_12345678"
+
+
+def test_a_doctest_that_moved_passes_but_a_removed_doctest_is_caught():
+    assert compare(passing(DOCTEST.format(1247)), passing(DOCTEST.format(1252))) == ([], [], [])
+    other = "Doc-tests bindgen::bindgen/lib.rs - Builder (line 40)"
+    assert compare(passing(DOCTEST.format(1247), other), passing(other)) == (
+        [], ["Doc-tests bindgen::bindgen/lib.rs - CargoCallbacks (line #)"], []
+    )
+
+
+def test_a_build_that_breaks_still_fails():
+    # xroche__httrack-610: 101 tests passed at the base commit; the patched build ran 1.
+    base = passing("00_runnable.test", *(f"01_engine-{n}.test" for n in ("cookies", "dns", "header")))
+    assert compare(base, passing("00_runnable.test"))[1] == [
+        "01_engine-cookies.test", "01_engine-dns.test", "01_engine-header.test"
+    ]
+
+
+def test_real_regressions_in_december_still_fail():
+    # nunit-5351 candidate 3 and pixi-6529 candidate 1 broke tests by name, not just renamed them.
+    nunit = NUNIT.replace("Attributes.CombinatorialTests.", "Syntax.ThrowsTests.LambdaThrowsExceptionWithMessage")
+    pixi = "pixi_core::workspace::environment::tests::test_best_declared_platform_override_env_var"
+    assert compare(passing(nunit, pixi), {nunit: "FAILED", pixi: "FAILED"}) == ([nunit, pixi], [], [])
+
+
+def test_tests_that_differ_between_base_runs_are_ignored():
+    first = passing("a::stable", "a::flaky")
+    second = {"a::stable": "PASSED", "a::flaky": "FAILED"}
+    unstable = unstable_keys(first, second)
+    assert unstable == {"a::flaky"}
+    assert compare(first, {"a::stable": "PASSED"}, unstable) == ([], [], [])
+
+
+def test_a_check_records_every_test_result(tmp_path):
+    env = Env(tmp_path)
+    (result,) = env.check(env.patch({"notes.txt": "changed\n"}))
+    tests = result.to_dict()["tests"]
+    assert tests["patched"]["notes::test_notes"] == "fail"
+    assert len(tests["base"]) == 2 and all(run["notes::test_notes"] == "pass" for run in tests["base"])
+    assert tests["unstable"] == []

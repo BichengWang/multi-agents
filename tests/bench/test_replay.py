@@ -134,7 +134,7 @@ def test_cli_replays_compressed_results_with_the_visible_suite(tmp_path, monkeyp
     assert cli.main(args) == 0
     assert "Unique patches checked: 0; reused: 1" in capsys.readouterr().out
     assert source.read_bytes() == original
-    assert len(env.modal.sandboxes) == 2
+    assert len(env.modal.sandboxes) == 3  # the base commit twice, the patch once
     assert all(sb.terminated for sb in env.modal.sandboxes)
     assert all(not created.get("secrets") for created in env.modal.created)
     (result,) = load_records(directory / REPLAY_FILE)
