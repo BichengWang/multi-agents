@@ -14,8 +14,10 @@ team in the run; the first check runs them alongside the candidate.
 
 Tests are matched by a *stable key*, not their raw name: many suites put values in test names that
 change on every run (nunit's random arguments, per-run GUIDs, cargo build hashes, doctest line
-numbers). ``stable_key`` replaces only those tokens, and ``compare`` counts passes and failures per
-key, so a removed parametrized case or one case of N now failing is still caught. The base commit
+numbers). ``stable_key`` replaces GUIDs and hashes and drops what is inside parentheses, so every
+case of a parametrized test shares one key; ``compare`` counts passes and failures per key, so a
+removed case or one case of N now failing is still caught. A case whose arguments changed but whose
+count did not is not. The base commit
 runs twice (``baseline_runs``); keys whose counts differ between those runs are unstable and left
 out of the comparison. Every check records the full per-test results (``CheckResult.tests``).
 
@@ -30,6 +32,7 @@ import asyncio
 import re
 from collections.abc import Collection
 from dataclasses import dataclass, field, replace
+from typing import Optional
 
 from agent.teams.harnesses.check import TAIL_CHARS, Check, CheckResult, tail
 from agent.teams.types import Workspace
@@ -65,19 +68,23 @@ _GUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}
 # 8+ lowercase hex characters with at least one digit and one letter, standing alone (cargo's
 # `unroll-9aac0c5bc11da85b`, content hashes); plain words and plain numbers are left alone.
 _HASH = re.compile(r"(?<![0-9A-Za-z])(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{8,}(?![0-9A-Za-z])")
+# Innermost parentheses: parameter lists and doctest `(line N)`.
 _PARENS = re.compile(r"\([^()]*\)")
-# A numeric literal, with C#-style suffixes (`0.55d`, `3f`, `10m`, `7L`).
-_NUMBER = re.compile(r"(?<![\w.])[-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?[dDfFmMlL]?(?![\w.])")
+_HOLE = "\x00"
 
 
 def stable_key(name: str) -> str:
-    """``name`` with the tokens that change between runs replaced: GUIDs, hex hashes, and numbers
-    inside parentheses (random or generated test arguments, doctest ``(line N)``)."""
-    # GUIDs first (their digit groups look like numbers), hashes last (`0.1047391295920774d` looks
-    # like one).
+    """``name`` with what changes between runs replaced: GUIDs, hex hashes, and everything inside
+    parentheses. Parameter lists go whole, not just their numbers: nunit draws random enum
+    arguments too (``RandomTest(171,0.10d,Field)``), so even the count of cases per enum value
+    changes from run to run; doctest ``(line N)`` moves when a patch edits the file."""
     key = _GUID.sub("<guid>", name)
-    key = _PARENS.sub(lambda m: _NUMBER.sub("#", m.group()), key)
-    return _HASH.sub("<hash>", key)
+    while True:  # innermost first, so nested parentheses collapse into the outer pair
+        collapsed = _PARENS.sub(_HOLE, key)
+        if collapsed == key:
+            break
+        key = collapsed
+    return _HASH.sub("<hash>", key).replace(_HOLE, "(…)")
 
 
 def _tally(status: dict[str, str]) -> dict[str, tuple[int, int, int]]:
@@ -110,20 +117,21 @@ def compare(
 ) -> tuple[list[str], list[str], list[str]]:
     """Stable keys of (tests that passed at the base commit and now fail, ... that no longer run,
     new tests that fail). Per key: fewer passes than at the base commit is a regression if more
-    cases fail than did not pass there, else the missing passes no longer run; with no passes
-    lost, failures beyond the base commit's non-passing cases are new failures. Keys in ``ignore``
-    (unstable at the base commit) are skipped."""
+    cases ran without passing than did there (they failed or were skipped), else the missing passes
+    no longer run; with no passes lost, failures beyond the base commit's non-passing cases are new
+    failures. On names with nothing volatile in them this is exact-name matching. Keys in
+    ``ignore`` (unstable at the base commit) are skipped."""
     b, n = _tally(base), _tally(now)
     regressed, vanished, new_failures = [], [], []
     for key in sorted(set(b) | set(n)):
         if key in ignore:
             continue
         b_cases, b_passed, _ = b.get(key, (0, 0, 0))
-        _, n_passed, n_failed = n.get(key, (0, 0, 0))
-        extra_failures = n_failed - (b_cases - b_passed)
+        n_cases, n_passed, n_failed = n.get(key, (0, 0, 0))
+        b_not_passed = b_cases - b_passed
         if n_passed < b_passed:
-            (regressed if extra_failures > 0 else vanished).append(key)
-        elif extra_failures > 0:
+            (regressed if n_cases - n_passed > b_not_passed else vanished).append(key)
+        elif n_failed > b_not_passed:
             new_failures.append(key)
     return regressed, vanished, new_failures
 
@@ -236,9 +244,37 @@ class SuiteChecks:
         return SuiteRun(status, log, applied, loop.time() - started)
 
 
+def _delta(old: dict[str, str], new: dict[str, str]) -> dict[str, Optional[str]]:
+    """What changes ``old`` into ``new``: changed or added names with their status, removed ones
+    with ``None``."""
+    return {k: new.get(k) for k in old.keys() | new.keys() if old.get(k) != new.get(k)}
+
+
+def _apply(old: dict[str, str], delta: dict[str, Optional[str]]) -> dict[str, str]:
+    out = dict(old)
+    for name, status in delta.items():
+        if status is None:
+            out.pop(name, None)
+        else:
+            out[name] = status
+    return out
+
+
 def _tests(base: SuiteRun, now: SuiteRun) -> dict:
+    """``CheckResult.tests``: the patched run in full; each base-commit run as its difference from
+    the run before it (the first from the patched run), since the runs mostly agree and a large
+    suite has tens of thousands of tests. ``stored_runs`` restores them."""
+    runs = [now.status, base.status, *base.reruns]
     return {
         "patched": now.status,
-        "base": [base.status, *base.reruns],
+        "base_deltas": [_delta(a, b) for a, b in zip(runs, runs[1:])],
         "unstable": sorted(base.unstable),
     }
+
+
+def stored_runs(tests: dict) -> tuple[dict[str, str], list[dict[str, str]]]:
+    """(patched run, base-commit runs) from a record's ``check.tests``."""
+    runs = [tests["patched"]]
+    for delta in tests["base_deltas"]:
+        runs.append(_apply(runs[-1], delta))
+    return runs[0], runs[1:]

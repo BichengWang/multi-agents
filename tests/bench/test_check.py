@@ -1,7 +1,8 @@
 import asyncio
+import json
 from dataclasses import replace
 
-from agent.bench.check import SUITE_CHECK, SuiteChecks, compare, stable_key, unstable_keys
+from agent.bench.check import SUITE_CHECK, SuiteChecks, SuiteRun, _tests, compare, stable_key, stored_runs, unstable_keys
 from agent.bench.dataset import BenchTask, GradingSpec
 from agent.bench.sandbox import ModalBackend, SandboxConfig
 from agent.teams import CodingTask, SoloTeam
@@ -183,27 +184,40 @@ def test_nunit_random_arguments_map_to_one_key_and_a_rerun_with_new_values_passe
     now = passing(NUNIT + "RandomTest(57,0.563189945911611d,GenericParameter)",
                   NUNIT + "RandomArgsAreIndependent(0.15949745111144d,0.497329373609894d)")
     assert stable_key(NUNIT + "RandomTest(171,0.1047391295920774d,GenericParameter)") == (
-        NUNIT + "RandomTest(#,#,GenericParameter)"
+        NUNIT + "RandomTest(…)"
     )
     assert compare(base, now) == ([], [], [])
+
+
+def test_random_enum_arguments_may_regroup_cases_as_long_as_the_count_holds():
+    # Real nunit-5351 runs drew RandomTest's enum argument at random: Field appeared 3, 1, 0 and 2
+    # times in four runs of the same suite.
+    base = passing(NUNIT + "RandomTest(1,0.5d,Field)", NUNIT + "RandomTest(2,0.7d,Field)", NUNIT + "RandomTest(3,0.1d,Event)")
+    now = passing(NUNIT + "RandomTest(4,0.2d,Event)", NUNIT + "RandomTest(5,0.3d,Property)", NUNIT + "RandomTest(6,0.4d,Event)")
+    assert compare(base, now) == ([], [], [])
+
+
+def test_nested_parentheses_collapse_into_one_key():
+    assert stable_key('Parse(sql: "f(1)", n: 2)') == stable_key('Parse(sql: "g(x, y)", n: 3)') == "Parse(…)"
+    assert stable_key("Suite.Name (unclosed") == "Suite.Name (unclosed"
 
 
 def test_a_removed_parametrized_case_is_still_caught():
     base = passing(NUNIT + "RandomTest(1,0.5d,Event)", NUNIT + "RandomTest(2,0.7d,Event)")
     now = passing(NUNIT + "RandomTest(3,0.1d,Event)")
-    assert compare(base, now) == ([], [NUNIT + "RandomTest(#,#,Event)"], [])
+    assert compare(base, now) == ([], [NUNIT + "RandomTest(…)"], [])
 
 
 def test_one_of_several_cases_under_a_key_now_failing_is_a_regression():
     base = passing(NUNIT + "RandomTest(1,0.5d,Event)", NUNIT + "RandomTest(2,0.7d,Event)")
     now = {NUNIT + "RandomTest(8,0.2d,Event)": "PASSED", NUNIT + "RandomTest(9,0.3d,Event)": "FAILED"}
-    assert compare(base, now) == ([NUNIT + "RandomTest(#,#,Event)"], [], [])
+    assert compare(base, now) == ([NUNIT + "RandomTest(…)"], [], [])
 
 
 def test_a_new_failing_case_under_an_existing_key_is_a_new_failure():
     base = passing(NUNIT + "RandomTest(1,0.5d,Event)")
     now = {NUNIT + "RandomTest(2,0.5d,Event)": "PASSED", NUNIT + "RandomTest(3,0.5d,Event)": "FAILED"}
-    assert compare(base, now) == ([], [], [NUNIT + "RandomTest(#,#,Event)"])
+    assert compare(base, now) == ([], [], [NUNIT + "RandomTest(…)"])
 
 
 def test_per_run_guids_are_ignored():
@@ -222,7 +236,7 @@ def test_a_doctest_that_moved_passes_but_a_removed_doctest_is_caught():
     assert compare(passing(DOCTEST.format(1247)), passing(DOCTEST.format(1252))) == ([], [], [])
     other = "Doc-tests bindgen::bindgen/lib.rs - Builder (line 40)"
     assert compare(passing(DOCTEST.format(1247), other), passing(other)) == (
-        [], ["Doc-tests bindgen::bindgen/lib.rs - CargoCallbacks (line #)"], []
+        [], ["Doc-tests bindgen::bindgen/lib.rs - CargoCallbacks (…)"], []
     )
 
 
@@ -253,6 +267,47 @@ def test_a_check_records_every_test_result(tmp_path):
     env = Env(tmp_path)
     (result,) = env.check(env.patch({"notes.txt": "changed\n"}))
     tests = result.to_dict()["tests"]
-    assert tests["patched"]["notes::test_notes"] == "fail"
-    assert len(tests["base"]) == 2 and all(run["notes::test_notes"] == "pass" for run in tests["base"])
+    patched, base = stored_runs(tests)
+    assert patched["notes::test_notes"] == "fail" and patched["calc::test_keep"] == "pass"
+    assert len(base) == 2 and all(run["notes::test_notes"] == "pass" for run in base)
+    assert base[0] == base[1] and tests["base_deltas"][1] == {}  # identical runs cost nothing
     assert tests["unstable"] == []
+
+
+def test_stored_runs_restore_every_base_run_from_its_differences():
+    now = {"a": "pass", "b": "fail", "new": "fail"}
+    first = {"a": "pass", "b": "pass", "gone": "pass"}
+    second = {"a": "skip", "b": "pass", "gone": "pass", "extra": "pass"}
+    base = SuiteRun(first, "", True, 1.0, reruns=(second,), unstable=frozenset({"a"}))
+    tests = json.loads(json.dumps(_tests(base, SuiteRun(now, "", True, 1.0))))  # as stored
+    assert stored_runs(tests) == (now, [first, second])
+    assert tests["unstable"] == ["a"]
+
+
+def _exact_compare(base, now):
+    """The comparison before stable keys: exact names. Kept to check that the two agree on names
+    with nothing volatile in them."""
+    passed = lambda s: "pass" in s.lower()  # noqa: E731
+    failed = lambda s: "fail" in s.lower()  # noqa: E731
+    regressed = sorted(t for t, s in base.items() if passed(s) and t in now and not passed(now[t]))
+    vanished = sorted(t for t, s in base.items() if passed(s) and t not in now)
+    new_failures = sorted(t for t, s in now.items() if t not in base and failed(s))
+    return regressed, vanished, new_failures
+
+
+def test_on_plain_names_compare_agrees_with_exact_matching_and_catches_every_change():
+    import random
+
+    rng = random.Random(7)
+    statuses = ["PASSED", "FAILED", "SKIPPED"]
+    for _ in range(2000):
+        names = [f"pkg::mod{rng.randrange(5)}::test_{i}" for i in range(rng.randrange(1, 12))]
+        base = {n: rng.choice(statuses) for n in names if rng.random() < 0.8}
+        now = {n: rng.choice(statuses) for n in names + ["pkg::new::test_x"] if rng.random() < 0.8}
+        assert compare(base, now) == _exact_compare(base, now)
+        assert compare(base, base) == ([], [], [])
+        for name, status in base.items():
+            if "PASS" in status:
+                # Any passing test that disappears or fails is caught.
+                assert compare(base, {k: v for k, v in base.items() if k != name})[1] == [name]
+                assert compare(base, {**base, name: "FAILED"})[0] == [name]
