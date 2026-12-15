@@ -167,6 +167,8 @@ async def replay_checks(
                     "timed_out" if result.exit_code is None else "passed" if result.passed else "failed"
                 )
                 row["output_tail"] = result.output_tail
+                if result.tests is not None:
+                    row["tests"] = result.tests
             except SuiteTimeout as exc:
                 row["status"] = "timed_out"
                 row["output_tail"] = str(exc)

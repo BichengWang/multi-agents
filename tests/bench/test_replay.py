@@ -143,6 +143,7 @@ def test_cli_replays_compressed_results_with_the_visible_suite(tmp_path, monkeyp
     assert result["submissions"][0]["regraded"] == "pilot regrade"
     assert "notes::test_notes" in result["output_tail"]
     assert "test_leak" not in result["output_tail"]
+    assert result["tests"]["patched"]["notes::test_notes"] == "fail"  # rescorable offline
 
 
 def test_cli_exits_nonzero_when_all_checks_error_and_keeps_the_ledger(tmp_path, monkeypatch, capsys):

@@ -12,14 +12,14 @@ failing) and no new test fails. Tests that failed or were skipped at the base co
 even if they now fail. The base commit's results are computed once per task and shared by every
 team in the run; the first check runs them alongside the candidate.
 
-Tests are matched by a *stable key*, not their raw name: many suites put values in test names that
-change on every run (nunit's random arguments, per-run GUIDs, cargo build hashes, doctest line
-numbers). ``stable_key`` replaces GUIDs and hashes and drops what is inside parentheses, so every
-case of a parametrized test shares one key; ``compare`` counts passes and failures per key, so a
-removed case or one case of N now failing is still caught. A case whose arguments changed but whose
-count did not is not. The base commit
-runs twice (``baseline_runs``); keys whose counts differ between those runs are unstable and left
-out of the comparison. Every check records the full per-test results (``CheckResult.tests``).
+Tests are matched by name, and the names left unmatched on either side by a *stable key*: many
+suites put values in test names that change on every run (nunit's random arguments, per-run GUIDs,
+cargo build hashes, doctest line numbers). ``stable_key`` replaces GUIDs and hashes and drops what
+is inside parentheses, so a renamed case finds its counterpart; unmatched names are compared by
+their counts per key, so a removed case or a renamed case that now fails is still caught. A case
+whose arguments changed, with the count unchanged and nothing failing, is not. The base commit runs
+twice (``baseline_runs``); keys whose counts differ between the runs are unstable and left out of
+the comparison. Every check records the full per-test results (``CheckResult.tests``).
 
 Agents see the check's summary and the tail of its log: the same output running the project's tests
 themselves would give. They never see the hidden tests, ``FAIL_TO_PASS`` / ``PASS_TO_PASS`` or the
@@ -31,7 +31,9 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import Collection
+from collections import defaultdict
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from typing import Optional
 
 from agent.teams.harnesses.check import TAIL_CHARS, Check, CheckResult, tail
@@ -59,20 +61,24 @@ class SuiteRun:
     applied: bool
     duration_s: float
     timed_out: bool = False
-    # Base commit only: the other runs' results and the keys whose counts differed between runs.
+    # Base commit only: the other runs' results, the keys whose counts differed between runs, and
+    # how many runs were attempted (fewer reruns than ``runs - 1`` means some failed).
     reruns: tuple[dict[str, str], ...] = ()
     unstable: frozenset[str] = field(default_factory=frozenset)
+    runs: int = 1
 
 
 _GUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
-# 8+ lowercase hex characters with at least one digit and one letter, standing alone (cargo's
-# `unroll-9aac0c5bc11da85b`, content hashes); plain words and plain numbers are left alone.
-_HASH = re.compile(r"(?<![0-9A-Za-z])(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{8,}(?![0-9A-Za-z])")
+# 16+ lowercase hex characters with at least one digit and one letter, standing alone: cargo's
+# 16-character metadata hashes (`unroll-9aac0c5bc11da85b`), the only kind found in the stored runs.
+# Shorter hex runs are left alone: `test_decode_cafe1234` is a name, not a build artifact.
+_HASH = re.compile(r"(?<![0-9A-Za-z])(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{16,}(?![0-9A-Za-z])")
 # Innermost parentheses: parameter lists and doctest `(line N)`.
 _PARENS = re.compile(r"\([^()]*\)")
 _HOLE = "\x00"
 
 
+@lru_cache(maxsize=1 << 17)
 def stable_key(name: str) -> str:
     """``name`` with what changes between runs replaced: GUIDs, hex hashes, and everything inside
     parentheses. Parameter lists go whole, not just their numbers: nunit draws random enum
@@ -115,25 +121,47 @@ def _failed(status: str) -> bool:
 def compare(
     base: dict[str, str], now: dict[str, str], ignore: Collection[str] = ()
 ) -> tuple[list[str], list[str], list[str]]:
-    """Stable keys of (tests that passed at the base commit and now fail, ... that no longer run,
-    new tests that fail). Per key: fewer passes than at the base commit is a regression if more
-    cases ran without passing than did there (they failed or were skipped), else the missing passes
-    no longer run; with no passes lost, failures beyond the base commit's non-passing cases are new
-    failures. On names with nothing volatile in them this is exact-name matching. Keys in
-    ``ignore`` (unstable at the base commit) are skipped."""
-    b, n = _tally(base), _tally(now)
-    regressed, vanished, new_failures = [], [], []
-    for key in sorted(set(b) | set(n)):
+    """Names of (tests that passed at the base commit and now fail, ... that no longer run, new
+    tests that fail). A name on both sides is compared directly. The names left over on either side
+    are grouped by stable key, so a test renamed by a volatile token meets its counterpart; per key,
+    fewer passes than at the base commit is a regression if more cases ran without passing than did
+    there (failed or skipped), else the missing passes no longer run, and with no passes lost,
+    failures beyond the base commit's non-passing cases are new failures. Keys in ``ignore``
+    (unstable at the base commit) are skipped. On names that keep their spelling between runs this
+    is exact-name matching."""
+    regressed: list[str] = []
+    vanished: list[str] = []
+    new_failures: list[str] = []
+    left_base: dict[str, list[str]] = defaultdict(list)
+    left_now: dict[str, list[str]] = defaultdict(list)
+    for name, status in base.items():
+        key = stable_key(name)
         if key in ignore:
             continue
-        b_cases, b_passed, _ = b.get(key, (0, 0, 0))
-        n_cases, n_passed, n_failed = n.get(key, (0, 0, 0))
-        b_not_passed = b_cases - b_passed
-        if n_passed < b_passed:
-            (regressed if n_cases - n_passed > b_not_passed else vanished).append(key)
-        elif n_failed > b_not_passed:
-            new_failures.append(key)
-    return regressed, vanished, new_failures
+        if name not in now:
+            left_base[key].append(name)
+        elif _passed(status) and not _passed(now[name]):
+            regressed.append(name)
+    for name in now.keys() - base.keys():
+        key = stable_key(name)
+        if key not in ignore:
+            left_now[key].append(name)
+    for key in left_base.keys() | left_now.keys():
+        b, n = left_base.get(key, []), left_now.get(key, [])
+        b_passed = sorted(x for x in b if _passed(base[x]))
+        b_not_passed = len(b) - len(b_passed)
+        n_passed = sum(_passed(now[x]) for x in n)
+        n_not_passed = sorted(x for x in n if not _passed(now[x]))
+        if n_passed < len(b_passed):
+            if len(n_not_passed) > b_not_passed:
+                regressed += n_not_passed
+            else:
+                vanished += b_passed[: len(b_passed) - n_passed]
+        else:
+            failing = [x for x in n_not_passed if _failed(now[x])]
+            if len(failing) > b_not_passed:
+                new_failures += failing
+    return sorted(regressed), sorted(vanished), sorted(new_failures)
 
 
 def _names(label: str, tests: list[str]) -> str:
@@ -156,8 +184,18 @@ def summarize(base: SuiteRun, now: SuiteRun) -> tuple[bool, str]:
         f"failed, {counts.get('skipped', 0)} skipped. Against the base commit: {len(regressed)} "
         f"newly failing, {len(vanished)} no longer run, {len(new_failures)} new tests failing.\n"
     )
+    attempted = base.runs
+    finished = 1 + len(base.reruns)
     if base.unstable:
-        text += f"{len(base.unstable)} tests gave different results in two runs of the base commit and are ignored.\n"
+        text += (
+            f"{len(base.unstable)} tests (grouped by name, ignoring arguments) gave different results "
+            f"across {finished} runs of the base commit and are ignored.\n"
+        )
+    if finished < attempted:
+        text += (
+            f"Only {finished} of {attempted} runs of the base commit finished, so tests that change "
+            "from run to run may be reported below.\n"
+        )
     if regressed:
         text += _names("Passed at the base commit, now fail", regressed)
     if vanished:
@@ -202,7 +240,7 @@ class SuiteChecks:
         if now.timed_out:
             text = f"[the test suite timed out after {self.timeout_s:g}s]"
             return CheckResult(SUITE_CHECK, False, None, text, duration, tests=_tests(base, now))
-        passed, summary = summarize(base, now)
+        passed, summary = await asyncio.to_thread(summarize, base, now)
         room = max(TAIL_CHARS - len(summary), 1000)
         output = summary + "\nLog (tail):\n" + tail(now.log, room)
         return CheckResult(SUITE_CHECK, passed, 0 if passed else 1, output, duration, tests=_tests(base, now))
@@ -218,13 +256,23 @@ class SuiteChecks:
         return await asyncio.shield(job)
 
     async def _run_baseline(self, task: BenchTask) -> SuiteRun:
-        """The base commit ``baseline_runs`` times at once; the first run is the reference and keys
-        whose counts differ between runs are unstable. A rerun that times out is dropped."""
-        first, *others = await asyncio.gather(*(self.run(task, "") for _ in range(self.baseline_runs)))
-        if first.timed_out:
-            return first
-        reruns = tuple(r.status for r in others if not r.timed_out and r.status)
-        return replace(first, reruns=reruns, unstable=unstable_keys(first.status, *reruns))
+        """The base commit ``baseline_runs`` times at once. The first run that finished with results
+        is the reference; the others that did are reruns, and keys whose counts differ between them
+        are unstable. A run that failed, timed out or reported nothing is dropped; if none is left,
+        the first failure is raised, else the first run is returned as it is (timed out or empty)."""
+        results = await asyncio.gather(
+            *(self.run(task, "") for _ in range(self.baseline_runs)), return_exceptions=True
+        )
+        good = [r for r in results if isinstance(r, SuiteRun) and not r.timed_out and r.status]
+        if not good:
+            for r in results:
+                if isinstance(r, BaseException):
+                    raise r
+            return results[0]  # type: ignore[return-value]
+        first, others = good[0], good[1:]
+        reruns = tuple(r.status for r in others)
+        unstable = await asyncio.to_thread(unstable_keys, first.status, *reruns)
+        return replace(first, reruns=reruns, unstable=unstable, runs=self.baseline_runs)
 
     async def run(self, task: BenchTask, patch: str) -> SuiteRun:
         """The visible test suite with ``patch`` applied (none for the base commit)."""
@@ -247,7 +295,7 @@ class SuiteChecks:
 def _delta(old: dict[str, str], new: dict[str, str]) -> dict[str, Optional[str]]:
     """What changes ``old`` into ``new``: changed or added names with their status, removed ones
     with ``None``."""
-    return {k: new.get(k) for k in old.keys() | new.keys() if old.get(k) != new.get(k)}
+    return {k: new.get(k) for k in sorted(old.keys() | new.keys()) if old.get(k) != new.get(k)}
 
 
 def _apply(old: dict[str, str], delta: dict[str, Optional[str]]) -> dict[str, str]:

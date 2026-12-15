@@ -2,7 +2,17 @@ import asyncio
 import json
 from dataclasses import replace
 
-from agent.bench.check import SUITE_CHECK, SuiteChecks, SuiteRun, _tests, compare, stable_key, stored_runs, unstable_keys
+from agent.bench.check import (
+    SUITE_CHECK,
+    SuiteChecks,
+    SuiteRun,
+    _tests,
+    compare,
+    stable_key,
+    stored_runs,
+    summarize,
+    unstable_keys,
+)
 from agent.bench.dataset import BenchTask, GradingSpec
 from agent.bench.sandbox import ModalBackend, SandboxConfig
 from agent.teams import CodingTask, SoloTeam
@@ -205,19 +215,19 @@ def test_nested_parentheses_collapse_into_one_key():
 def test_a_removed_parametrized_case_is_still_caught():
     base = passing(NUNIT + "RandomTest(1,0.5d,Event)", NUNIT + "RandomTest(2,0.7d,Event)")
     now = passing(NUNIT + "RandomTest(3,0.1d,Event)")
-    assert compare(base, now) == ([], [NUNIT + "RandomTest(…)"], [])
+    assert compare(base, now) == ([], [NUNIT + "RandomTest(1,0.5d,Event)"], [])
 
 
 def test_one_of_several_cases_under_a_key_now_failing_is_a_regression():
     base = passing(NUNIT + "RandomTest(1,0.5d,Event)", NUNIT + "RandomTest(2,0.7d,Event)")
     now = {NUNIT + "RandomTest(8,0.2d,Event)": "PASSED", NUNIT + "RandomTest(9,0.3d,Event)": "FAILED"}
-    assert compare(base, now) == ([NUNIT + "RandomTest(…)"], [], [])
+    assert compare(base, now) == ([NUNIT + "RandomTest(9,0.3d,Event)"], [], [])
 
 
 def test_a_new_failing_case_under_an_existing_key_is_a_new_failure():
     base = passing(NUNIT + "RandomTest(1,0.5d,Event)")
     now = {NUNIT + "RandomTest(2,0.5d,Event)": "PASSED", NUNIT + "RandomTest(3,0.5d,Event)": "FAILED"}
-    assert compare(base, now) == ([], [], [NUNIT + "RandomTest(…)"])
+    assert compare(base, now) == ([], [], [NUNIT + "RandomTest(3,0.5d,Event)"])
 
 
 def test_per_run_guids_are_ignored():
@@ -226,17 +236,32 @@ def test_per_run_guids_are_ignored():
     assert compare(base, now) == ([], [], [])
 
 
+def test_a_fix_in_one_case_does_not_hide_a_break_in_another():
+    # Names kept between runs are compared one by one, not pooled under their key.
+    base = {"X.RunTests(0)": "PASSED", "X.RunTests(1)": "PASSED", "X.RunTests(9)": "SKIPPED"}
+    now = {"X.RunTests(0)": "FAILED", "X.RunTests(1)": "PASSED", "X.RunTests(9)": "PASSED"}
+    assert compare(base, now) == (["X.RunTests(0)"], [], [])
+    # Real duckdb names, swapped by a patch.
+    happy, null = "Map value construction (happy path)", "Map value construction (null map type)"
+    assert compare({happy: "PASSED", null: "FAILED"}, {happy: "FAILED", null: "PASSED"}) == ([happy], [], [])
+    # A fixed case does not pay for a new failing one.
+    assert compare({"a(1)": "PASSED", "a(2)": "FAILED"}, {"a(1)": "PASSED", "a(2)": "PASSED", "a(3)": "FAILED"}) == (
+        [], [], ["a(3)"]
+    )
+
+
 def test_cargo_build_hashes_are_ignored_but_words_are_not():
     assert compare(passing(CUDA.format("9aac0c5bc11da85b")), passing(CUDA.format("0f31c2e7a9d84b16"))) == ([], [], [])
     assert stable_key("tests::test_feedback_added") == "tests::test_feedback_added"
     assert stable_key("issue_12345678") == "issue_12345678"
+    assert stable_key("test_decode_cafe1234") == "test_decode_cafe1234"
 
 
 def test_a_doctest_that_moved_passes_but_a_removed_doctest_is_caught():
     assert compare(passing(DOCTEST.format(1247)), passing(DOCTEST.format(1252))) == ([], [], [])
     other = "Doc-tests bindgen::bindgen/lib.rs - Builder (line 40)"
     assert compare(passing(DOCTEST.format(1247), other), passing(other)) == (
-        [], ["Doc-tests bindgen::bindgen/lib.rs - CargoCallbacks (…)"], []
+        [], [DOCTEST.format(1247)], []
     )
 
 
@@ -301,13 +326,72 @@ def test_on_plain_names_compare_agrees_with_exact_matching_and_catches_every_cha
     rng = random.Random(7)
     statuses = ["PASSED", "FAILED", "SKIPPED"]
     for _ in range(2000):
-        names = [f"pkg::mod{rng.randrange(5)}::test_{i}" for i in range(rng.randrange(1, 12))]
+        names = [
+            rng.choice([f"pkg::mod{rng.randrange(5)}::test_{i}", f"T.Case({i}, x)", f"t_{i}_cafe1234beef5678"])
+            for i in range(rng.randrange(1, 12))
+        ]
         base = {n: rng.choice(statuses) for n in names if rng.random() < 0.8}
         now = {n: rng.choice(statuses) for n in names + ["pkg::new::test_x"] if rng.random() < 0.8}
-        assert compare(base, now) == _exact_compare(base, now)
+        gone = {stable_key(n) for n in base.keys() - now.keys()}
+        if not gone & {stable_key(n) for n in now.keys() - base.keys()}:  # no renamed counterpart
+            assert compare(base, now) == _exact_compare(base, now)
         assert compare(base, base) == ([], [], [])
         for name, status in base.items():
             if "PASS" in status:
                 # Any passing test that disappears or fails is caught.
                 assert compare(base, {k: v for k, v in base.items() if k != name})[1] == [name]
                 assert compare(base, {**base, name: "FAILED"})[0] == [name]
+
+
+def _baseline_with(results, runs=2):
+    """``_run_baseline`` over scripted base-commit runs: a SuiteRun or an exception each."""
+
+    class Scripted(SuiteChecks):
+        def __init__(self):
+            self.baseline_runs, self._script = runs, iter(results)
+
+        async def run(self, task, patch):
+            r = next(self._script)
+            if isinstance(r, BaseException):
+                raise r
+            return r
+
+    return asyncio.run(Scripted()._run_baseline(None))
+
+
+def _suite(status, timed_out=False):
+    return SuiteRun(status, "", True, 1.0, timed_out=timed_out)
+
+
+def test_a_failed_or_timed_out_rerun_is_dropped_not_fatal():
+    good = _suite({"a": "pass"})
+    for broken in (RuntimeError("sandbox died"), _suite({}, timed_out=True), _suite({})):
+        base = _baseline_with([good, broken])
+        assert base.status == {"a": "pass"} and base.reruns == () and base.runs == 2
+        assert "Only 1 of 2 runs of the base commit finished" in summarize(base, _suite({"a": "pass"}))[1]
+    # The rerun stands in when the first run failed.
+    assert _baseline_with([RuntimeError("x"), good]).status == {"a": "pass"}
+
+
+def test_a_baseline_with_no_usable_run_fails_as_before():
+    try:
+        _baseline_with([RuntimeError("first"), _suite({}, timed_out=True)])
+    except RuntimeError as exc:
+        assert str(exc) == "first"
+    else:
+        raise AssertionError("expected the first failure")
+    assert _baseline_with([_suite({}, timed_out=True), _suite({}, timed_out=True)]).timed_out
+
+
+def test_the_artifact_copy_leaves_out_per_test_results(tmp_path):
+    from agent.bench.redact import Redactor
+    from agent.bench.run import _write_artifacts
+
+    check = {"passed": True, "output_tail": "ok", "tests": {"patched": {"a": "pass"}}}
+    meta = {"check": dict(check), "candidates": [{"candidate": 1, "patch": "p", "check": dict(check)}]}
+    _write_artifacts(tmp_path, Redactor(host_env=False), "best", "t-1", "p", TeamResult("p", [], 0.0, meta), "")
+    (runs,) = tmp_path.rglob("runs.json")
+    stored = json.loads(runs.read_text())["meta"]
+    assert "tests" not in stored["check"] and "tests" not in stored["candidates"][0]["check"]
+    assert stored["check"]["output_tail"] == "ok"
+    assert "tests" in meta["check"]  # the record itself keeps them

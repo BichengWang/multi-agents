@@ -372,6 +372,10 @@ def _write_artifacts(
         meta = json.loads(json.dumps(result.meta, default=str))
         for _, entry in extra_patches(meta):
             del entry["patch"]  # in the .diff files above
+        # Per-test check results can run to megabytes; results.jsonl keeps them.
+        for holder in [meta, *(meta.get("candidates") or [])]:
+            if isinstance(holder, dict) and isinstance(holder.get("check"), dict):
+                holder["check"].pop("tests", None)
         payload = {"meta": meta, "runs": [_run_json(r, full=True) for r in result.runs]}
         (directory / "runs.json").write_text(
             json.dumps(redactor.obj(payload), indent=1), encoding="utf-8"
