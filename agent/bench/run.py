@@ -342,6 +342,19 @@ def transcript_names(paths: Sequence[str], runs: Sequence[HarnessRun]) -> dict[s
 SOLVE_ARTIFACTS = ("candidate-*", "round-*", "subtask-*", "transcript-*", "runs.json")
 
 
+def _drop_check_tests(value: Any) -> None:
+    """Remove per-test results from every check result (``meta["check"]``, candidates' checks, the
+    plan topology's ``check_before_fix``, ...) nested in ``value``."""
+    if isinstance(value, dict):
+        if "output_tail" in value and "passed" in value:
+            value.pop("tests", None)
+        for item in value.values():
+            _drop_check_tests(item)
+    elif isinstance(value, list):
+        for item in value:
+            _drop_check_tests(item)
+
+
 def _write_artifacts(
     out: Path,
     redactor: Redactor,
@@ -372,6 +385,7 @@ def _write_artifacts(
         meta = json.loads(json.dumps(result.meta, default=str))
         for _, entry in extra_patches(meta):
             del entry["patch"]  # in the .diff files above
+        _drop_check_tests(meta)  # can run to megabytes; results.jsonl keeps them
         payload = {"meta": meta, "runs": [_run_json(r, full=True) for r in result.runs]}
         (directory / "runs.json").write_text(
             json.dumps(redactor.obj(payload), indent=1), encoding="utf-8"

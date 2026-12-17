@@ -134,7 +134,7 @@ def test_cli_replays_compressed_results_with_the_visible_suite(tmp_path, monkeyp
     assert cli.main(args) == 0
     assert "Unique patches checked: 0; reused: 1" in capsys.readouterr().out
     assert source.read_bytes() == original
-    assert len(env.modal.sandboxes) == 2
+    assert len(env.modal.sandboxes) == 3  # the base commit twice, the patch once
     assert all(sb.terminated for sb in env.modal.sandboxes)
     assert all(not created.get("secrets") for created in env.modal.created)
     (result,) = load_records(directory / REPLAY_FILE)
@@ -143,6 +143,7 @@ def test_cli_replays_compressed_results_with_the_visible_suite(tmp_path, monkeyp
     assert result["submissions"][0]["regraded"] == "pilot regrade"
     assert "notes::test_notes" in result["output_tail"]
     assert "test_leak" not in result["output_tail"]
+    assert result["tests"]["patched"]["notes::test_notes"] == "fail"  # rescorable offline
 
 
 def test_cli_exits_nonzero_when_all_checks_error_and_keeps_the_ledger(tmp_path, monkeypatch, capsys):
