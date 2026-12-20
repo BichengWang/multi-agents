@@ -100,7 +100,14 @@ runner image is 3.12, so overnight uses 1.7.0).
    first (`--limit 5`) and set `--max-cost-usd` from that.
 5. **Publish** — a results page like [pilot-2026-10.md](pilot-2026-10.md), then milestone 5.
 
+**Grader audit (protocol fixed 2026-12-19, not run).** The counts above rest on the one patch each
+team submitted per task. The [protocol](grader-audit-protocol.md) grades the 93 stored December
+patches that were never submitted and replays the check on October's submissions and December's
+solo patches, to estimate how often the check approves a wrong patch on 368 patches instead of 46.
+About 280 sandbox runs and no model calls.
+
 Steps 2 to 4 spend money on the Anthropic API and Modal, so each one starts only after sign-off.
+The grader audit spends Modal time only and waits for the same sign-off.
 
 ## Past stage: teams that finish real work (done)
 
