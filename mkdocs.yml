@@ -18,6 +18,7 @@ nav:
   - Benchmark: bench.md
   - Pilot results: pilot-2026-10.md
   - Check results: check-2026-12.md
+  - Grader audit protocol: grader-audit-protocol.md
   - Workshop paper: paper/index.md
   - Roadmap: ROADMAP.md
   - Agent-company survey: agent-company-survey.md
