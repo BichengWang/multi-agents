@@ -10,6 +10,37 @@ patches that the hidden tests reject. Those counts cover one patch per task: the
 submitted. The stored records hold several times as many patches. This audit gets a verdict from
 the visible check and a hidden-test grade for each of them.
 
+## Correction, 2026-12-19
+
+Made after the runs below had started and before any result was computed. The text under it is
+left as it was fixed.
+
+**What the protocol got wrong.** It treats every verdict of the visible check as one grader's.
+They come from two versions of it. The check was changed on 2026-12-16 (#141), ten days after the
+December run: it used to fail a patch whenever a test that passed at the base commit no longer
+appeared under the same name, and many suites put run-specific values in test names. Steps B and C
+replay the check as it is now. The verdicts stored in the December records, which sources S3, S4
+and S5 use, were made by the check as it was then.
+
+**How much that matters.** Of the 35 rejections stored in the December records, 33 failed only
+because tests that passed at the base commit no longer appeared (0 newly failing, 0 new tests
+failing). #141 reports that 15 of those 33 lost nothing but such names. So most of December's
+rejections are not judgments about the patch, and the two December rows of the table under
+"Known before this protocol" describe the earlier check.
+
+**What changes.**
+
+- The primary sample is S1 and S2 only: 186 units on 49 tasks, all judged by the current check and
+  all written before any verdict from it. Q1's headline and Q2 use this sample.
+- S3, S4 and S5 are reported beside it under the name "December check", never pooled with S1 and
+  S2, and not used for the headline.
+- Q3 is unchanged. It needs hidden grades only.
+- The figure of 368 units below is superseded.
+
+**Not done.** Replaying the current check on December's stored candidates and first-round patches
+would put every source under one check. That is about 190 more sandbox runs. It has not been run
+and waits for sign-off.
+
 ## Questions
 
 - **Q1.** How often does the visible check approve a patch that the hidden tests reject (a false
