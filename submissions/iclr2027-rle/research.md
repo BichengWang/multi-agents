@@ -33,3 +33,8 @@ The last row matters for this audit's reference: the hidden tests also reject co
 ## Where this audit sits
 
 The audits in the first table hold the benchmark's tests to a stronger standard. This audit takes the benchmark's hidden tests as the reference and measures the check an agent team can run before submitting: the repository's own suite, with the rule that no test passing at the base commit may fail. It reports both error rates on patches from two runs of one model, and it measures them on patches written before the current check existed, so the check could not have shaped them. R2E-Gym's "low distinguishability" is the nearest earlier statement; it is made for generated tests used to rank candidates, not for a repository's suite used as a pass or fail gate.
+
+## Added 2026-12-20
+
+- UTBoost, Yu et al., [2506.09289](https://arxiv.org/abs/2506.09289), abstract: 36 task instances with insufficient test cases and 345 erroneous patches labeled as passed in the original SWE-bench, affecting 40.9% of SWE-bench Lite and 24.4% of SWE-bench Verified leaderboard entries.
+- Rajan, [2606.16062](https://arxiv.org/abs/2606.16062), "Auditing Reward Hackability in Code RL Training Environments": 22.4% of 49 SWE-bench Verified tasks accept a patch that behaves differently from the gold patch; of 873 training trajectories behind an open coding agent, 19.4% answer differently on a case the issue describes. It audits the reward a policy is trained on, which is the role the visible check would play if a team were trained against it.
