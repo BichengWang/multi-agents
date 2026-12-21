@@ -40,11 +40,13 @@ benchmark's hidden tests. The check approved \PrimApprovedUnresolved{} of the
 issue \PrimPrecision\% of the time, against \PrimResolvedShare\% for a patch
 picked without the check. In \FalseAcceptTargetFails{} of the
 \PrimApprovedUnresolved{} false accepts the hidden tests for the new behavior
-ran and did not all pass, and in \FalseAcceptRegression{} a test that passed
-before the patch failed after it. The rule cannot see the first kind, since it
-never asks a test of the new behavior to pass. Approval by the existing suite
-says that a patch broke nothing the suite covers; in this sample it said
-little about whether the issue was fixed.
+ran and did not all pass, in \FalseAcceptNoTarget{} they produced no result,
+and in \FalseAcceptRegression{} a designated regression test failed. The rule
+cannot see the first two kinds, since it never asks a test of the new behavior
+to pass, and none of the \RegressionTests{} failing regression tests was
+failing in the visible run. Approval by the existing suite says that a patch
+broke nothing the suite covers; in this sample it said little about whether
+the issue was fixed.
 \end{abstract}
 
 \section{The grader an agent team can run}
@@ -72,7 +74,7 @@ found on each wrong approval.
 We contribute
 \begin{itemize}[nosep, leftmargin=1.2em]
 \item false-accept and false-reject rates of a no-new-failures suite check on \PrimUnits{} agent patches that the check did not shape (Table~\ref{tab:rates});
-\item the kind of hidden-test failure behind each false accept, which separates misses the rule could have caught from misses it cannot see (Table~\ref{tab:classes});
+\item the kind of hidden-test failure behind each false accept, and for the regression failures a lookup of the failing test in the visible run (Table~\ref{tab:classes});
 \item the same counts for an earlier version of the check, whose rejections were mostly an artifact of unstable test names (Section~\ref{sec:old}).
 \end{itemize}
 The protocol was fixed before the runs. One correction to it was made after the
@@ -167,7 +169,13 @@ Table~\ref{tab:rates} gives the counts. Over both runs the check approved
 of the \PrimUnresolved{} that the hidden tests reject and rejected
 \PrimRejectedResolved{} of the \PrimResolved{} that they accept. Precision was
 \PrimPrecision\% \ci{\PrimPrecisionCI}, against a resolved share of
-\PrimResolvedShare\% among all patches.
+\PrimResolvedShare\% among all patches. The verdict was close to a property of
+the issue. The \PrimRejected{} rejections fall on \RejectionTasks{} of the
+\PrimTasks{} issues, and on only \SplitTasks{} issues did the check approve
+some patches and reject others. Of the rejected patches \PrimRejectedShare\%
+are resolved; the resolved share among approved patches minus the share among
+rejected ones is \ApprovalGap{} points \ci{\ApprovalGapCI}. This last
+comparison was not in the protocol.
 
 \begin{table}[t]
 \caption{What the hidden tests found on the \PrimApprovedUnresolved{} patches
@@ -193,9 +201,17 @@ was read and nothing was labelled by hand. The first two rows are target
 tests. They fail at the base commit or exist only in the hidden test patch,
 so the check's rule never asks them to pass, and rerunning the existing suite
 cannot catch these patches. The third row is different: a designated
-regression test failed under the hidden grading. Those are misses that a check
-of this kind could in principle have seen, and the artifact lists each by
-issue and test.
+regression test failed under the hidden grading, which the protocol read as a
+miss that a check of this kind could in principle have seen. We therefore
+looked up each of the \RegressionTests{} failing regression tests in the
+stored results of the visible run on the same patch, an analysis added after
+the results were seen. \RegressionTestsAbsent{} are not in the visible run at
+all, because the hidden test patch adds them.
+\RegressionTestsPassed{} passed in the visible run and at the base commit, and
+\RegressionTestsUnstable{} passed in the visible run but changed status
+between the two base-commit runs. \RegressionTestsFailed{} failed in the
+visible run. So no false accept in this sample was a failure that the visible
+suite showed and the rule let through.
 
 \paragraph{The earlier check.}
 \label{sec:old}
@@ -221,10 +237,12 @@ the most a perfect judge could have added over these candidates.
 The rule audited here is a regression check, and it was scored on the
 question a team wants answered: is the issue fixed? Table~\ref{tab:classes}
 shows how far apart those are in this sample. A stricter comparison of test
-names, more baseline runs or a longer timeout would not move the rows that
-concern target tests. Moving them needs tests of the new behavior, written
-from the issue, and such tests bring their own error: systems that resolve
-issues against generated tests overfit to them \citep{ahmed2025overfitting}.
+names or more baseline runs would not have helped: none of the
+\PrimApprovedUnresolved{} false accepts shows, in its visible run, a failing
+test that the hidden grading also counts against it. Catching them needs tests
+of the new behavior, written from the issue, and such tests bring their own error:
+systems that resolve issues against generated tests overfit to them
+\citep{ahmed2025overfitting}.
 
 The same reading applies if the check were used as a reward. Work on code RL
 environments finds that tests which accept wrong patches train the wrong

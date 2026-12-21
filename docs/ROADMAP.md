@@ -100,15 +100,17 @@ runner image is 3.12, so overnight uses 1.7.0).
    first (`--limit 5`) and set `--max-cost-usd` from that.
 5. **Publish** — a results page like [pilot-2026-10.md](pilot-2026-10.md), then milestone 5.
 
-**Grader audit (protocol fixed 2026-12-19, runs started the same day).** The counts above rest on the one patch each
-team submitted per task. The [protocol](grader-audit-protocol.md) grades the 93 stored December
-patches that were never submitted and replays the check on October's submissions and December's
-solo patches, to estimate how often the check approves a wrong patch on 186 patches judged by the
-current check instead of 46 judged by the December one (see the protocol's correction of
-2026-12-19). About 280 sandbox runs and no model calls.
+**Grader audit (run 2026-12-19 and 12-20).** The counts above rest on the one patch each team
+submitted per task. The [audit](grader-audit.md) followed a [protocol](grader-audit-protocol.md)
+fixed before the runs: it graded the 93 stored December patches that were never submitted and
+replayed the current check on October's submissions and December's solo patches. On 186 patches
+the check approved 69 of the 82 that the hidden tests reject (84.1%, 95% CI 67.2% to 98.6%) and
+rejected 11 of the 104 they accept. Every false accept was a target test or a regression test that
+the visible run did not show failing, so a stricter rule on the existing suite would not have
+caught them. 279 sandbox runs and no model calls.
 
 Steps 2 to 4 spend money on the Anthropic API and Modal, so each one starts only after sign-off.
-The grader audit spends Modal time only; its runs were signed off on 2026-12-19.
+The grader audit spent Modal time only; its runs were signed off on 2026-12-19.
 
 ## Past stage: teams that finish real work (done)
 

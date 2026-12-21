@@ -29,6 +29,7 @@ from typing import Any, Optional
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from agent.bench.candidates import patch_sha256  # noqa: E402
+from agent.bench.check import stored_runs  # noqa: E402
 from agent.bench.replay import replay_submissions  # noqa: E402
 from agent.bench.report import failure_class  # noqa: E402
 from agent.bench.run import extra_patches, load_records  # noqa: E402
@@ -52,6 +53,19 @@ def clean(record: dict[str, Any]) -> bool:
 def regressions(record: dict[str, Any]) -> list[str]:
     """The tests that passed before the patch and fail with it, by the hidden grading."""
     return list((((record.get("eval") or {}).get("report") or {}).get("PASS_TO_PASS") or {}).get("failure") or [])
+
+
+def where_seen(row: dict[str, Any], test: str) -> str:
+    """Where a hidden regression test that failed stood in the visible check of the same patch."""
+    if not row.get("tests"):
+        return "visible results not stored"
+    patched, base_runs = stored_runs(row["tests"])
+    if test not in patched:
+        return "not in the visible run"
+    if patched[test] != "pass":
+        return "did not pass in the visible run"
+    stable = all(run.get(test) == "pass" for run in base_runs)
+    return "passed in the visible run" if stable else "passed in the visible run, unstable at the base commit"
 
 
 def replay_units(folder: Path, teams: tuple[str, ...] = ()) -> tuple[list[dict[str, Any]], Counter]:
@@ -80,6 +94,7 @@ def replay_units(folder: Path, teams: tuple[str, ...] = ()) -> tuple[list[dict[s
                 "task": task, "approved": row["status"] == "passed", "resolved": bool(records[0]["resolved"]),
                 "resolved and applied cleanly": all(clean(r) for r in records), "failure": failure_class(records[0]),
                 "regressions": regressions(records[0]), "check_seconds": row.get("duration_s"),
+                "regressions_seen": [where_seen(row, test) for test in regressions(records[0])],
             })
     return units, left_out
 
@@ -193,6 +208,32 @@ def rates(units: list[dict[str, Any]], rule: str) -> dict[str, Any]:
     }
 
 
+def exploratory(primary: list[dict[str, Any]]) -> dict[str, Any]:
+    """Two analyses the protocol does not list. Both use only the primary sample."""
+    def gap(sample: list[dict[str, Any]]) -> Optional[float]:
+        approved = [u["resolved"] for u in sample if u["approved"]]
+        rejected = [u["resolved"] for u in sample if not u["approved"]]
+        return sum(approved) / len(approved) - sum(rejected) / len(rejected) if approved and rejected else None
+
+    by_task: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for u in primary:
+        by_task[u["task"]].append(u)
+    tasks = sorted(by_task)
+    generator = random.Random(SEED)
+    draws = sorted(g for g in (gap([u for task in generator.choices(tasks, k=len(tasks)) for u in by_task[task]]) for _ in range(RESAMPLES if tasks else 0))
+                   if g is not None)
+    rejected = [u for u in primary if not u["approved"]]
+    seen = Counter(place for u in primary if u["approved"] and not u["resolved"] for place in u["regressions_seen"])
+    return {
+        "rejected": len(rejected), "rejected_resolved": sum(u["resolved"] for u in rejected),
+        "tasks_with_a_rejection": len({u["task"] for u in rejected}),
+        "tasks_with_both_verdicts": sum(len({u["approved"] for u in units}) > 1 for units in by_task.values()),
+        "resolved_share_approved_minus_rejected": {
+            "rate": gap(primary), "interval": [draws[int(0.025 * (len(draws) - 1))], draws[int(0.975 * (len(draws) - 1))]] if draws else None},
+        "approved_regression_tests": dict(seen.most_common()),
+    }
+
+
 def audit(october: Path, december: Path) -> dict[str, Any]:
     s1, out1 = replay_units(october)
     s2, out2 = replay_units(december, teams=(SOLO,))
@@ -214,6 +255,7 @@ def audit(october: Path, december: Path) -> dict[str, Any]:
         "december_check": {name: {rule: rates(units, rule) for rule in RULES} for name, units in old.items()},
         "december_check_left_out": dict(out_old),
         "oracle": oracle,
+        "exploratory": exploratory(primary),
     }
 
 
@@ -250,6 +292,15 @@ def markdown(result: dict[str, Any]) -> str:
               f"On {oracle['tasks']} tasks where every candidate has a hidden grade, the pick resolved {oracle['pick resolved']}, "
               f"some candidate resolved {oracle['some candidate resolved']}, and the pick missed a resolving candidate on "
               f"{oracle['pick missed a resolving candidate']}."]
+    extra = result["exploratory"]
+    gap = extra["resolved_share_approved_minus_rejected"]
+    points = "n/a" if gap["rate"] is None else f"{100 * gap['rate']:+.1f} [{100 * gap['interval'][0]:+.1f}, {100 * gap['interval'][1]:+.1f}]"
+    lines += ["", "## Exploratory (not in the protocol), primary sample", "",
+              f"The check rejected {extra['rejected']} patches, and {extra['rejected_resolved']} of them are resolved. The resolved share among approved "
+              f"patches minus the share among rejected ones is {points} points. The rejections fall on {extra['tasks_with_a_rejection']} tasks, and on "
+              f"{extra['tasks_with_both_verdicts']} tasks the check approved some patches and rejected others.", "",
+              "Where each hidden regression test that failed on an approved patch stood in the visible check of that patch:", "",
+              "| In the visible check | Tests |", "|---|---|", *(f"| {place} | {count} |" for place, count in extra["approved_regression_tests"].items())]
     return "\n".join(lines) + "\n"
 
 
@@ -293,6 +344,20 @@ def macros(result: dict[str, Any]) -> str:
     median = result["check_time"]["median_minutes"]
     define("CheckMedianMinutes", "n/a" if median is None else f"{median:.1f}")
     define("CheckTotalHours", f"{result['check_time']['total_hours']:.1f}")
+    extra = result["exploratory"]
+    gap = extra["resolved_share_approved_minus_rejected"]
+    define("PrimRejected", extra["rejected"])
+    define("RejectionTasks", extra["tasks_with_a_rejection"])
+    define("SplitTasks", extra["tasks_with_both_verdicts"])
+    define("PrimRejectedShare", f"{100 * extra['rejected_resolved'] / extra['rejected']:.1f}" if extra["rejected"] else "n/a")
+    define("ApprovalGap", "n/a" if gap["rate"] is None else f"{100 * gap['rate']:+.1f}")
+    define("ApprovalGapCI", "n/a" if gap["rate"] is None else f"{100 * gap['interval'][0]:+.1f}, {100 * gap['interval'][1]:+.1f}")
+    seen = extra["approved_regression_tests"]
+    define("RegressionTests", sum(seen.values()))
+    define("RegressionTestsAbsent", seen.get("not in the visible run", 0))
+    define("RegressionTestsPassed", seen.get("passed in the visible run", 0))
+    define("RegressionTestsUnstable", seen.get("passed in the visible run, unstable at the base commit", 0))
+    define("RegressionTestsFailed", seen.get("did not pass in the visible run", 0))
     define("SOneLeftOut", sum(result["left_out"]["S1 October submissions"].values()))
     define("STwoLeftOut", sum(result["left_out"]["S2 December solo"].values()))
     define("DecemberLeftOut", sum(result["december_check_left_out"].values()))

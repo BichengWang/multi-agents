@@ -113,5 +113,17 @@ def test_macros_carry_the_counts_and_rates_the_paper_quotes(tmp_path):
                  r"\newcommand{\PrimFalseAccept}{50.0}", r"\newcommand{\PrimFalseReject}{0.0}", r"\newcommand{\PrimPrecision}{50.0}",
                  r"\newcommand{\FalseAcceptTargetFails}{1}", r"\newcommand{\FalseAcceptRegression}{0}", r"\newcommand{\STwoLeftOut}{1}",
                  r"\newcommand{\SThreeFalseAccept}{n/a}", r"\newcommand{\OracleTasks}{0}", r"\newcommand{\PrimRepos}{3}",
-                 r"\newcommand{\PrimResolvedShare}{33.3}", r"\newcommand{\CheckMedianMinutes}{n/a}"):
+                 r"\newcommand{\PrimResolvedShare}{33.3}", r"\newcommand{\CheckMedianMinutes}{n/a}",
+                 r"\newcommand{\PrimRejected}{1}", r"\newcommand{\ApprovalGap}{+50.0}", r"\newcommand{\RegressionTests}{0}",
+                 r"\newcommand{\RejectionTasks}{1}", r"\newcommand{\SplitTasks}{0}"):
         assert line in tex.splitlines(), line
+
+
+def test_where_seen_places_a_failed_regression_test_in_the_visible_check():
+    # The stored base runs are chained differences: patched -> first base run -> second base run.
+    row = {"tests": {"patched": {"steady": "pass", "flaky": "pass", "red": "fail"}, "base_deltas": [{"flaky": "fail"}, {"flaky": "pass"}]}}
+    assert grader_audit.where_seen(row, "steady") == "passed in the visible run"
+    assert grader_audit.where_seen(row, "flaky") == "passed in the visible run, unstable at the base commit"
+    assert grader_audit.where_seen(row, "red") == "did not pass in the visible run"
+    assert grader_audit.where_seen(row, "only in the hidden test patch") == "not in the visible run"
+    assert grader_audit.where_seen({}, "steady") == "visible results not stored"
