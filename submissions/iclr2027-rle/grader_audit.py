@@ -3,6 +3,8 @@
 From the repository root:
     uv run --locked python -B submissions/iclr2027-rle/grader_audit.py          # tables, as Markdown
     uv run --locked python -B submissions/iclr2027-rle/grader_audit.py --json   # the same numbers
+    uv run --locked python -B submissions/iclr2027-rle/grader_audit.py --tex    # the paper's numbers.tex
+    uv run --locked python -B submissions/iclr2027-rle/grader_audit.py --check submissions/iclr2027-rle/numbers.tex
 
 Follows docs/grader-audit-protocol.md, including its correction of 2026-12-19: the primary sample
 is the patches judged by the current visible check (the replays, S1 and S2); the verdicts stored in
@@ -18,6 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import random
+import statistics
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -76,7 +79,7 @@ def replay_units(folder: Path, teams: tuple[str, ...] = ()) -> tuple[list[dict[s
             units.append({
                 "task": task, "approved": row["status"] == "passed", "resolved": bool(records[0]["resolved"]),
                 "resolved and applied cleanly": all(clean(r) for r in records), "failure": failure_class(records[0]),
-                "regressions": regressions(records[0]),
+                "regressions": regressions(records[0]), "check_seconds": row.get("duration_s"),
             })
     return units, left_out
 
@@ -196,8 +199,11 @@ def audit(october: Path, december: Path) -> dict[str, Any]:
     primary = s1 + s2
     old, out_old, oracle = december_units(december)
     false_accepts = [u for u in primary if u["approved"] and not u["resolved"]]
+    seconds = [u["check_seconds"] for u in primary if u["check_seconds"] is not None]
     return {
         "primary": {rule: rates(primary, rule) for rule in RULES},
+        "primary_repositories": len({u["task"].rsplit("-", 1)[0] for u in primary}),
+        "check_time": {"median_minutes": statistics.median(seconds) / 60 if seconds else None, "total_hours": sum(seconds) / 3600},
         "by_source": {
             "S1 October submissions": {rule: rates(s1, rule) for rule in RULES},
             "S2 December solo": {rule: rates(s2, rule) for rule in RULES},
@@ -247,14 +253,73 @@ def markdown(result: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+BLOCKS = {  # macro prefix -> where the block sits in the result
+    "Prim": ("primary",), "SOne": ("by_source", "S1 October submissions"), "STwo": ("by_source", "S2 December solo"),
+    "SThree": ("december_check", "S3 best-of-3 candidates"), "SFour": ("december_check", "S4 review, first round"),
+    "SFive": ("december_check", "S5 review, submitted and later rounds"),
+}
+COUNTS = {"units": "Units", "tasks": "Tasks", "approved": "Approved", "unresolved": "Unresolved", "resolved": "Resolved",
+          "approved_unresolved": "ApprovedUnresolved", "rejected_unresolved": "RejectedUnresolved",
+          "approved_resolved": "ApprovedResolved", "rejected_resolved": "RejectedResolved"}
+RATES = {"false_accept": "FalseAccept", "false_reject": "FalseReject", "precision": "Precision"}
+CLASSES = {"no F2P result": "NoTarget", "F2P ran, not all pass": "TargetFails", "P2P regression": "Regression"}
+
+
+def macros(result: dict[str, Any]) -> str:
+    """Every number the paper quotes, as TeX macros. Rates are percentages; the clean-apply rule adds `Clean`."""
+    lines = ["% Written by grader_audit.py --tex from the committed records. Do not edit: rerun it."]
+
+    def define(name: str, value: object) -> None:
+        lines.append(f"\\newcommand{{\\{name}}}{{{value}}}")
+
+    for prefix, path in BLOCKS.items():
+        block: Any = result
+        for key in path:
+            block = block[key]
+        for rule, suffix in zip(RULES, ("", "Clean")):
+            for key, label in COUNTS.items():
+                define(f"{prefix}{suffix}{label}", block[rule][key])
+            for key, label in RATES.items():
+                entry = block[rule][key]
+                define(f"{prefix}{suffix}{label}", "n/a" if entry["rate"] is None else f"{100 * entry['rate']:.1f}")
+                define(f"{prefix}{suffix}{label}CI", "n/a" if entry["rate"] is None else f"{100 * entry['interval'][0]:.1f}, {100 * entry['interval'][1]:.1f}")
+    classes = result["false_accept_classes"]
+    for name, label in CLASSES.items():
+        define(f"FalseAccept{label}", classes.get(name, 0))
+    define("FalseAcceptOther", sum(count for name, count in classes.items() if name not in CLASSES))
+    define("ApprovedRegressionTasks", len(result["approved_regressions"]))
+    primary = result["primary"][RULES[0]]
+    define("PrimRepos", result["primary_repositories"])
+    define("PrimResolvedShare", f"{100 * primary['resolved'] / primary['units']:.1f}" if primary["units"] else "n/a")
+    median = result["check_time"]["median_minutes"]
+    define("CheckMedianMinutes", "n/a" if median is None else f"{median:.1f}")
+    define("CheckTotalHours", f"{result['check_time']['total_hours']:.1f}")
+    define("SOneLeftOut", sum(result["left_out"]["S1 October submissions"].values()))
+    define("STwoLeftOut", sum(result["left_out"]["S2 December solo"].values()))
+    define("DecemberLeftOut", sum(result["december_check_left_out"].values()))
+    oracle = result["oracle"]
+    for key, label in (("tasks", "OracleTasks"), ("pick resolved", "OraclePickResolved"), ("some candidate resolved", "OracleSomeResolved"),
+                       ("pick missed a resolving candidate", "OracleMissed")):
+        define(label, oracle[key])
+    return "\n".join(lines) + "\n"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--october", type=Path, default=OCTOBER)
     parser.add_argument("--december", type=Path, default=DECEMBER)
     parser.add_argument("--json", action="store_true", help="print the numbers as JSON")
+    parser.add_argument("--tex", action="store_true", help="print the numbers as TeX macros, the paper's numbers.tex")
+    parser.add_argument("--check", type=Path, metavar="NUMBERS_TEX", help="exit 1 unless this file holds exactly what --tex prints")
     args = parser.parse_args()
     result = audit(args.october, args.december)
-    print(json.dumps(result, indent=1) if args.json else markdown(result))
+    if args.check:
+        if args.check.read_text(encoding="utf-8") != macros(result):
+            print(f"{args.check} does not match the records; rewrite it with --tex", file=sys.stderr)
+            return 1
+        print(f"{args.check} matches the records")
+        return 0
+    print(json.dumps(result, indent=1) if args.json else macros(result) if args.tex else markdown(result), end="" if args.tex else "\n")
     return 0
 
 

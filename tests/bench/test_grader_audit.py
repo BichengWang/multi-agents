@@ -98,3 +98,20 @@ def test_december_units_take_hidden_grades_from_the_record_or_the_candidate_file
     assert [(u["approved"], u["resolved"]) for u in sources["S5 review, submitted and later rounds"]] == [(True, True)]
     # t1 lacks a grade for one candidate, so only t2 enters the oracle; its pick missed a resolving candidate.
     assert oracle == {"tasks": 1, "pick resolved": 0, "some candidate resolved": 1, "pick missed a resolving candidate": 1}
+
+
+def test_macros_carry_the_counts_and_rates_the_paper_quotes(tmp_path):
+    write(tmp_path / "october", "results.jsonl", [record("t1", SOLO, "wrong", False), record("t2", SOLO, "right", True),
+                                                  record("t3", SOLO, "breaks", False, p2p_failure=True)])
+    write(tmp_path / "october", "replay-checks.jsonl", [replay_row("t1", "wrong", "passed"), replay_row("t2", "right", "passed"),
+                                                        replay_row("t3", "breaks", "failed")])
+    write(tmp_path / "december", "results.jsonl", [record("t1", SOLO, "empty", False)])
+    write(tmp_path / "december", "replay-checks.jsonl", [])
+    write(tmp_path / "december", "candidates.jsonl", [])
+    tex = grader_audit.macros(grader_audit.audit(tmp_path / "october", tmp_path / "december"))
+    for line in (r"\newcommand{\PrimUnits}{3}", r"\newcommand{\PrimApprovedUnresolved}{1}", r"\newcommand{\PrimUnresolved}{2}",
+                 r"\newcommand{\PrimFalseAccept}{50.0}", r"\newcommand{\PrimFalseReject}{0.0}", r"\newcommand{\PrimPrecision}{50.0}",
+                 r"\newcommand{\FalseAcceptTargetFails}{1}", r"\newcommand{\FalseAcceptRegression}{0}", r"\newcommand{\STwoLeftOut}{1}",
+                 r"\newcommand{\SThreeFalseAccept}{n/a}", r"\newcommand{\OracleTasks}{0}", r"\newcommand{\PrimRepos}{3}",
+                 r"\newcommand{\PrimResolvedShare}{33.3}", r"\newcommand{\CheckMedianMinutes}{n/a}"):
+        assert line in tex.splitlines(), line
