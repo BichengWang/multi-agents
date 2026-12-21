@@ -287,7 +287,6 @@ def macros(result: dict[str, Any]) -> str:
     for name, label in CLASSES.items():
         define(f"FalseAccept{label}", classes.get(name, 0))
     define("FalseAcceptOther", sum(count for name, count in classes.items() if name not in CLASSES))
-    define("ApprovedRegressionTasks", len(result["approved_regressions"]))
     primary = result["primary"][RULES[0]]
     define("PrimRepos", result["primary_repositories"])
     define("PrimResolvedShare", f"{100 * primary['resolved'] / primary['units']:.1f}" if primary["units"] else "n/a")

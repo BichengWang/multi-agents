@@ -1,0 +1,256 @@
+\documentclass{article}
+\usepackage[T1]{fontenc}
+\usepackage{iclr2027_conference,times}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{etoolbox}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+
+% Every number below comes from numbers.tex, which grader_audit.py --tex writes from the stored records.
+\input{numbers}
+
+\title{How Often Does a Repository's Own Test Suite\\Approve a Wrong Patch?}
+\author{Anonymous authors}
+\hypersetup{pdftitle={How Often Does a Repository's Own Test Suite Approve a Wrong Patch?},
+            pdfauthor={Anonymous authors}}
+% The conference style assumes an active submission. Label this preparatory copy accurately.
+\makeatletter
+\patchcmd{\@maketitle}{Paper under double-blind review}{Workshop manuscript}{}{\PackageError{paper}{Review label changed}{}}
+\makeatother
+
+\newcommand{\ci}[1]{[#1]}
+
+\begin{document}
+\maketitle
+\lhead{Workshop draft \textbar\ ICLR 2027}
+
+\begin{abstract}
+A team of coding agents needs a signal for when to stop revising a patch and
+which candidate to submit. The cheapest objective signal is the repository's
+own test suite: approve a patch when no test that passed before it fails after
+it. We audit that check as a grader. For \PrimUnits{} patches that one model
+wrote for \PrimTasks{} recent issues in \PrimRepos{} repositories, none of
+them written with the check's verdict in view, we compare the verdict with the
+benchmark's hidden tests. The check approved \PrimApprovedUnresolved{} of the
+\PrimUnresolved{} patches that the hidden tests reject, a false-accept rate of
+\PrimFalseAccept\% (95\% interval \ci{\PrimFalseAcceptCI}), and rejected
+\PrimRejectedResolved{} of the \PrimResolved{} that they accept
+(\PrimFalseReject\%, \ci{\PrimFalseRejectCI}). An approved patch resolved its
+issue \PrimPrecision\% of the time, against \PrimResolvedShare\% for a patch
+picked without the check. In \FalseAcceptTargetFails{} of the
+\PrimApprovedUnresolved{} false accepts the hidden tests for the new behavior
+ran and did not all pass, and in \FalseAcceptRegression{} a test that passed
+before the patch failed after it. The rule cannot see the first kind, since it
+never asks a test of the new behavior to pass. Approval by the existing suite
+says that a patch broke nothing the suite covers; in this sample it said
+little about whether the issue was fixed.
+\end{abstract}
+
+\section{The grader an agent team can run}
+
+A coder--reviewer loop stops when its reviewer approves. A best-of-$k$ team
+submits the candidate its judge prefers. Both designs are only as good as the
+verdict they act on, and a team cannot use the benchmark's hidden tests for
+it. What it can run is the project's existing test suite. Systems already
+reuse regression tests to validate patches
+\citep{xia2024agentless,chen2025testprune}, and test-based verifiers are
+reported to suffer from low distinguishability between candidates
+\citep{jain2025r2egym}.
+
+Audits of issue-resolution benchmarks ask a different question. They hold the
+benchmark's final tests to a stronger standard and find that a share of
+patches counted as resolved are wrong
+\citep{wang2025solved,yu2025utboost,yu2026sweabs,li2026probe}, or that the
+tests reject correct patches \citep{aggarwal2026stcg}. \citet{wu2026fivedim}
+separate checks visible during repair search from evidence reserved for final
+assessment. We measure a check of the first kind against evidence of the
+second: how often the visible suite approves a patch that the hidden tests
+reject, how often it rejects one that they accept, and what the hidden tests
+found on each wrong approval.
+
+We contribute
+\begin{itemize}[nosep, leftmargin=1.2em]
+\item false-accept and false-reject rates of a no-new-failures suite check on \PrimUnits{} agent patches that the check did not shape (Table~\ref{tab:rates});
+\item the kind of hidden-test failure behind each false accept, which separates misses the rule could have caught from misses it cannot see (Table~\ref{tab:classes});
+\item the same counts for an earlier version of the check, whose rejections were mostly an artifact of unstable test names (Section~\ref{sec:old}).
+\end{itemize}
+The protocol was fixed before the runs. One correction to it was made after the
+runs began and before any result was computed; Section~\ref{sec:setup} states it.
+
+\section{Setup}
+\label{sec:setup}
+
+\paragraph{Patches.}
+The patches come from two earlier runs of one model, Claude Haiku 5.5 in
+headless Claude Code, on issues drawn from SWE-bench-Live MultiLang
+\citep{li2026repolaunch}. The issues are a seeded draw of 70, of which 48 had
+a reference patch that resolved in October 2026 and 47 in December. In October
+a single session, a coder with an LLM reviewer and a best-of-three team with
+an LLM judge each submitted one patch per issue. In December the single
+session ran again. No agent in these runs saw a verdict from the check we
+audit. A unit is one distinct nonempty patch on
+one issue from one run: \SOneUnits{} from October and \STwoUnits{} from
+December.
+
+\paragraph{The visible check.}
+The check applies the patch to the repository at the issue's base commit,
+without the hidden test patch, and runs the benchmark row's build and
+whole-suite test commands in a clean sandbox of the issue's image. It parses
+the log with the row's own parser. A patch passes if and only if it applies,
+every test that passed at the base commit still passes, and no new test fails.
+Tests that failed or were skipped at the base commit are ignored. Test names
+that carry run-specific values are matched by a key that drops those values,
+and the base commit is run twice so that tests whose status differs between
+the two runs are left out. One check took a median of \CheckMedianMinutes{}
+minutes of sandbox time; the \PrimUnits{} took \CheckTotalHours{} hours.
+
+\paragraph{The reference.}
+The hidden tests are the benchmark's: the tests designated to fail before the
+reference patch and pass after it, and the regression tests designated to keep
+passing. A patch is \emph{resolved} when every designated failing test passes,
+no designated regression test fails, and the patch applies apart from hunks
+rejected in files that the hidden test patch itself changes. We also report a
+stricter rule under which any rejected hunk counts against the patch, because
+the October comparison between teams changed with that rule. The hidden grades
+were made when the patches were submitted and are not rerun.
+
+\paragraph{Rates and intervals.}
+The false-accept rate is the share of unresolved patches that the check
+approved. The false-reject rate is the share of resolved patches that it
+rejected. Precision is the share of approved patches that are resolved.
+Patches for one issue from one model resemble each other, so intervals are
+95\% percentile bootstrap intervals over issues, with 10{,}000 resamples and
+all patches of an issue kept together. Checks that timed out or failed for
+infrastructure reasons, empty patches and patches changed by a credential
+scrub are left out of every rate: \SOneLeftOut{} October and \STwoLeftOut{}
+December submissions.
+
+\paragraph{One correction to the protocol.}
+The protocol first pooled these replayed verdicts with the verdicts stored in
+the December records, where the check had served as reviewer and judge. After
+the runs began we found that the stored verdicts came from an earlier version
+of the check, which failed a patch whenever a test that passed at the base
+commit no longer appeared under the same name. Thirty-three of its 35 stored
+rejections had no newly failing test at all. We made the replayed patches the
+primary sample before computing any result and report the December verdicts
+separately.
+
+\section{Results}
+
+\begin{table}[t]
+\caption{The visible check against the hidden tests. Rates are percentages
+with 95\% bootstrap intervals over issues. The last row applies the stricter
+clean-apply rule to the same patches.}
+\label{tab:rates}
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lrrrlll}
+\toprule
+ & & & & \multicolumn{2}{c}{Approved, of unresolved} & \\
+\cmidrule(lr){5-6}
+Sample & Patches & Issues & Approved & Count & False-accept rate & False-reject rate \\
+\midrule
+October submissions & \SOneUnits & \SOneTasks & \SOneApproved & \SOneApprovedUnresolved{} of \SOneUnresolved & \SOneFalseAccept{} \ci{\SOneFalseAcceptCI} & \SOneFalseReject{} \ci{\SOneFalseRejectCI} \\
+December single session & \STwoUnits & \STwoTasks & \STwoApproved & \STwoApprovedUnresolved{} of \STwoUnresolved & \STwoFalseAccept{} \ci{\STwoFalseAcceptCI} & \STwoFalseReject{} \ci{\STwoFalseRejectCI} \\
+Both & \PrimUnits & \PrimTasks & \PrimApproved & \PrimApprovedUnresolved{} of \PrimUnresolved & \PrimFalseAccept{} \ci{\PrimFalseAcceptCI} & \PrimFalseReject{} \ci{\PrimFalseRejectCI} \\
+\midrule
+Both, clean-apply rule & \PrimCleanUnits & \PrimCleanTasks & \PrimCleanApproved & \PrimCleanApprovedUnresolved{} of \PrimCleanUnresolved & \PrimCleanFalseAccept{} \ci{\PrimCleanFalseAcceptCI} & \PrimCleanFalseReject{} \ci{\PrimCleanFalseRejectCI} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Error rates.}
+Table~\ref{tab:rates} gives the counts. Over both runs the check approved
+\PrimApproved{} of \PrimUnits{} patches. It approved \PrimApprovedUnresolved{}
+of the \PrimUnresolved{} that the hidden tests reject and rejected
+\PrimRejectedResolved{} of the \PrimResolved{} that they accept. Precision was
+\PrimPrecision\% \ci{\PrimPrecisionCI}, against a resolved share of
+\PrimResolvedShare\% among all patches.
+
+\begin{table}[t]
+\caption{What the hidden tests found on the \PrimApprovedUnresolved{} patches
+that the check approved and the hidden tests reject.}
+\label{tab:classes}
+\centering
+\small
+\begin{tabular}{lr}
+\toprule
+Hidden-test outcome & Patches \\
+\midrule
+Target tests ran and did not all pass; no regression & \FalseAcceptTargetFails \\
+Target tests produced no result; no regression & \FalseAcceptNoTarget \\
+A test that passed before the patch fails & \FalseAcceptRegression \\
+Other (rejected hunks, grading timeout) & \FalseAcceptOther \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{What the check missed.}
+Table~\ref{tab:classes} sorts the false accepts by the grading record; no log
+was read and nothing was labelled by hand. The first two rows are target
+tests. They fail at the base commit or exist only in the hidden test patch,
+so the check's rule never asks them to pass, and rerunning the existing suite
+cannot catch these patches. The third row is different: a designated
+regression test failed under the hidden grading. Those are misses that a check
+of this kind could in principle have seen, and the artifact lists each by
+issue and test.
+
+\paragraph{The earlier check.}
+\label{sec:old}
+For contrast, the December records hold the earlier check's verdicts on
+patches it judged as reviewer and judge. On the \SThreeUnits{} distinct
+best-of-three candidates it approved \SThreeApprovedUnresolved{} of
+\SThreeUnresolved{} unresolved patches and rejected \SThreeRejectedResolved{}
+of \SThreeResolved{} resolved ones. On the \SFourUnits{} first-round patches
+of the review loop the counts were \SFourApprovedUnresolved{} of
+\SFourUnresolved{} and \SFourRejectedResolved{} of \SFourResolved. These
+describe a rule that has since been replaced, and they are not pooled with
+Table~\ref{tab:rates}.
+
+\paragraph{Was there a better candidate to pick?}
+On \OracleTasks{} issues every best-of-three candidate has a hidden grade.
+The submitted candidate resolved \OraclePickResolved{} of them, some candidate
+resolved \OracleSomeResolved, and on \OracleMissed{} the team submitted an
+unresolved candidate while another one resolved the issue. That last count is
+the most a perfect judge could have added over these candidates.
+
+\section{What this says about graders}
+
+The rule audited here is a regression check, and it was scored on the
+question a team wants answered: is the issue fixed? Table~\ref{tab:classes}
+shows how far apart those are in this sample. A stricter comparison of test
+names, more baseline runs or a longer timeout would not move the rows that
+concern target tests. Moving them needs tests of the new behavior, written
+from the issue, and such tests bring their own error: systems that resolve
+issues against generated tests overfit to them \citep{ahmed2025overfitting}.
+
+The same reading applies if the check were used as a reward. Work on code RL
+environments finds that tests which accept wrong patches train the wrong
+behavior \citep{rajan2026hackability}. A policy rewarded for the visible
+suite's approval would be paid for every patch in the first column of
+Table~\ref{tab:rates}.
+
+\paragraph{Limits.}
+One model and harness, one benchmark, one rollout per issue and team, and
+\PrimTasks{} issues. The hidden tests are the reference and not ground truth:
+benchmark tests are known both to accept wrong patches
+\citep{wang2025solved,yu2026sweabs} and to reject correct ones
+\citep{aggarwal2026stcg}, so some false accepts here may be correct patches.
+October's patches were checked against suites built weeks later; a suite that
+no longer ran shows up among the checks left out. The LLM reviewer and judge
+of the October run are not compared with the check, because each has one
+verdict per issue.
+
+\paragraph{Reporting checklist.}
+No training is involved and no transfer is claimed. The grader audited is the
+visible suite check described in Section~\ref{sec:setup}. The independent
+check of it is the benchmark's hidden test set under two grading rules. Each
+task is one issue with one final patch, and the check's feedback arrives after
+the patch is written.
+
+\bibliography{references}
+\bibliographystyle{iclr2027_conference}
+
+\end{document}
