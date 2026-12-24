@@ -16,8 +16,6 @@ To replay the conflicts on the rejected file paths, run the following command fr
 uv run --no-project --with pyarrow --with huggingface-hub python submissions/iclr2027/replay_patch_order.py
 ```
 
-## Venue status on December 2, 2026
+## Venue status on December 24, 2026
 
-The first choice is the proposed **A³ (Auditing AI Agents)** short-paper track. The organizers invite benchmark reanalyses and negative results, and their program asks what evidence supports a coding agent's claimed repair. Its contribution portal, deadline and final formatting instructions are pending workshop acceptance. [Organizers' proposal and planned tracks](https://auditcommons.org/workshops/a3-iclr-2027/)
-
-ICLR schedules workshop proposal decisions for **December 7, 2026**. Its suggested contribution deadline is **February 1, 2027**. After acceptance, confirm the workshop's author instructions and page limit, apply its template and use its paper submission link. Submission is pending. [ICLR workshop guidance](https://iclr.cc/Conferences/2027/WorkshopGuidelines)
+The planned venue, the proposed **A³ (Auditing AI Agents)** workshop, is not at ICLR 2027: it is not among the 24 ICLR 2027 workshops on [OpenReview](https://openreview.net/group?id=ICLR.cc/2027/Workshop). This draft is kept as it stood on December 2 and is no longer updated here. The grader audit that reuses the pilot's patches is in [`../iclr2027-rle/`](../iclr2027-rle/README.md).
