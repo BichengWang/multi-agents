@@ -268,6 +268,31 @@ check of it is the benchmark's hidden test set under two grading rules. Each
 task is one issue with one final patch, and the check's feedback arrives after
 the patch is written.
 
+\section*{AI use statement}
+
+In this work, we used generative AI tools to draft the audit protocol, which
+was approved before any run, to implement the analysis that joins the stored
+records and computes every count, and to interpret the results. We have not
+used generative AI tools to generate data: the audited patches were written by
+the coding model under study in two earlier runs, and every verdict comes from
+deterministic grading and replay runs over them. Formulating mathematical
+claims, writing proofs and translation are not applicable to this work.
+Additionally, we used generative AI tools to identify the question from the
+workshop's call, to find and summarize related work, to write and edit code, to
+draft this manuscript and to format references. The check mode of the analysis
+script fails unless every number in the text matches the stored records. We
+take responsibility for the final content of this work, including text, claims
+and artifacts produced with the aid of generative AI.
+
+\section*{Reproducibility statement}
+
+Section~\ref{sec:setup} defines the patches, the visible check, the reference
+grading and the intervals. One script writes every number in the text and
+tables from the stored per-patch records, and its check mode fails unless the
+manuscript's numbers match them exactly; unit tests check its joins and counts
+on records with planted answers. The records, the script and the commands that
+produced the verdicts are public; the link is withheld for review.
+
 \bibliography{references}
 \bibliographystyle{iclr2027_conference}
 
