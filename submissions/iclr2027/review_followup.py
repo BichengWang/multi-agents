@@ -1,4 +1,4 @@
-"""Answer three questions the workshop reviews asked, from the archived pilot only.
+"""Answer questions the workshop reviews asked, from the stored runs only.
 
 From the repository root, run:
     python3 -B submissions/iclr2027/review_followup.py          # tables
@@ -11,8 +11,14 @@ From the repository root, run:
 2. What does the reviewer have to gain to pay for itself? Extra model and sandbox cost per issue over solo.
    Sandbox time is the recorded solve time, a lower bound.
 3. Where did each differing issue diverge: the first attempt, a later step of the team, or the grading?
+4. How sure is the change between the two grading rules? The rules are nested, so an issue moves a team's difference
+   from solo by at most one: the change is itself a paired difference, with its own Tango interval. The ranges leave
+   out one repository at a time.
+5. Of the submissions only the benchmark's rule credits, how many kept edits in a file the hidden tests also change?
+6. How often does solo disagree with itself? December reran solo with the same model, CLI version and prompts. Two
+   reference fixes also changed validity in between, so grading drift is part of what this counts.
 
-All three are exploratory: they were chosen after the results. Standard library only; no model is called.
+All are exploratory: they were chosen after the results. Standard library only; no model is called.
 """
 
 import argparse
@@ -78,6 +84,65 @@ def divergence(pilot, outcomes):
     return rows
 
 
+def shifts(pilot, outcomes):
+    """The change in each team's difference from solo when the grading rule changes, with its uncertainty."""
+    tasks, repo = pilot["tasks"], {t: pilot["final"]["solo"][t]["repo"] for t in pilot["tasks"]}
+    out = {}
+    for team in analysis.TEAMS:
+        diff = {rule: {t: outcomes[rule][team][t] - outcomes[rule]["solo"][t] for t in tasks} for rule in ("first", "current")}
+        move = {t: diff["current"][t] - diff["first"][t] for t in tasks}
+        assert set(move.values()) <= {-1, 0, 1}
+        up, down = (sum(v == sign for v in move.values()) for sign in (1, -1))
+
+        def without(values):
+            points = {}
+            for left_out in sorted(set(repo.values())):
+                kept = [t for t in tasks if repo[t] != left_out]
+                points[left_out] = 100 * sum(values[t] for t in kept) / len(kept)
+            return points
+
+        shift, first, current = without(move), without(diff["first"]), without(diff["current"])
+        out[team] = {"up": up, "down": down, "shift_pts": 100 * (up - down) / len(tasks),
+                     "tango95_pts": [100 * x for x in analysis.tango_interval(up, down, len(tasks))],
+                     "shift_leave_one_repo_pts": [min(shift.values()), max(shift.values())],
+                     "clean_apply_leave_one_repo_pts": [min(first.values()), max(first.values())],
+                     "test_only_leave_one_repo_pts": [min(current.values()), max(current.values())],
+                     "repos": len(shift), "sign_still_flips": sum(first[r] < 0 < current[r] for r in shift),
+                     "sign_lost_without": [r for r in shift if not first[r] < 0 < current[r]]}
+    return out
+
+
+def kept_edits(pilot, outcomes):
+    """Submissions credited only by the benchmark's rule, by whether an edit survived in a file with rejected edits
+    or in another file the hidden test patch touches."""
+    credited = kept = 0
+    for arm in analysis.ARMS:
+        for task, record in pilot["final"][arm].items():
+            if outcomes["current"][arm][task] and not outcomes["first"][arm][task]:
+                hidden, files = analysis.apply_log_files(record["eval"]["apply_log"])
+                credited += 1
+                kept += any(name in hidden and (state["clean"] or state["ok"]) for name, state in files.items())
+    return {"credited_only_by_test_only": credited, "kept_an_edit_in_a_hidden_test_file": kept}
+
+
+def replicate(pilot, outcomes):
+    """October solo against December solo on the issues both runs graded."""
+    december = {}
+    with gzip.open(analysis.ROOT / "results/2026-12-haiku-check/results.jsonl.gz", "rt", encoding="utf-8") as lines:
+        for row in map(json.loads, lines):
+            if isinstance(row.get("resolved"), bool) and not row.get("error"):
+                december[row["team"].split(":")[0], row["task_id"]] = row["resolved"]
+    shared = [t for t in pilot["tasks"] if ("solo", t) in december]
+    changed = [t for t in shared if december["solo", t] != outcomes["current"]["solo"][t]]
+    noise, power = len(changed) / len(shared), analysis.McNemarPower(1000)
+    wins = [t for t in shared if outcomes["current"]["review"][t] and not outcomes["current"]["solo"][t]]
+    return {"shared": len(shared), "october": sum(outcomes["current"]["solo"][t] for t in shared),
+            "december": sum(december["solo", t] for t in shared), "changed": changed,
+            "wilson95": list(analysis.wilson(len(changed), len(shared))),
+            "n80": {str(gain): power.n_for(noise / 2 + gain / 100, noise / 2) for gain in (5, 10)},
+            "october_review_wins_solo_won_in_december": sum(december["solo", t] for t in wins), "october_review_wins": len(wins)}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--json", action="store_true")
@@ -86,7 +151,8 @@ def main():
     outcomes = analysis.derive(pilot, analysis.load_labels())["res"]
     numbers = json.loads((analysis.HERE / "numbers.json").read_text(encoding="utf-8"))
     result = {"gates": gates(pilot, outcomes["current"]), "break_even": break_even(pilot, numbers),
-              "divergence": divergence(pilot, outcomes)}
+              "divergence": divergence(pilot, outcomes), "shifts": shifts(pilot, outcomes),
+              "kept_edits": kept_edits(pilot, outcomes), "replicate": replicate(pilot, outcomes)}
     if args.json:
         print(json.dumps(result, indent=1))
         return
@@ -106,6 +172,8 @@ def main():
         marks = ["/".join(str(int(v)) for v in r[key]) for key in ("clean_apply", "test_only", "rejected_files")]
         print(f"{r['task']} | {marks[0]} | {marks[1]} | {r['returned_round']} of {r['rounds']} | "
               f"{r['chosen']} ({', '.join(f'{s:g}' for s in r['judge_scores'])}) | {marks[2]}")
+    for name in ("shifts", "kept_edits", "replicate"):
+        print(f"\n{name}\n{json.dumps(result[name], indent=1)}")
 
 
 if __name__ == "__main__":
