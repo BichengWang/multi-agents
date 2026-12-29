@@ -20,7 +20,8 @@ From the repository root, run:
 7. Does the grading rule move the December rerun the same way? Its reviewer and judge were the visible test suite, and
    its issues are nearly October's, so it is a second run, not an independent sample. The suite check's name-matching
    flaw, fixed since, changed what the teams were told, not how the hidden tests graded a patch.
-8. What do both runs score under SWE-bench-Live's rule since 2026-11-22, which also fails a missing regression result?
+8. Does the rule change the same issues in both runs, for solo?
+9. What do both runs score under SWE-bench-Live's rule since 2026-11-22, which also fails a missing regression result?
 
 All are exploratory: they were chosen after the results. Standard library only; no model is called.
 """
@@ -192,6 +193,22 @@ def replicate(pilot, outcomes):
             "october_review_wins_solo_won_in_december": sum(december["solo", t] for t in wins), "october_review_wins": len(wins)}
 
 
+def recurrence(pilot, outcomes):
+    """On the shared issues: does clean apply against test only change the same solo verdicts in both runs?"""
+    december = load_december()
+    counts, repos = Counter(), {"october": set(), "december": set()}
+    for task in pilot["tasks"]:
+        if ("solo", task) in december:
+            moved = (outcomes["first"]["solo"][task] != outcomes["current"]["solo"][task],
+                     december["solo", task]["first"] != december["solo", task]["current"])
+            counts[moved] += 1
+            for month, changed in zip(repos, moved):
+                if changed:
+                    repos[month].add(pilot["final"]["solo"][task]["repo"])
+    return {"both": counts[True, True], "october_only": counts[True, False], "december_only": counts[False, True],
+            "neither": counts[False, False], "repositories": {month: len(names) for month, names in repos.items()}}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--json", action="store_true")
@@ -204,7 +221,7 @@ def main():
                 "december": regrade(lambda rule, arm, t: december[arm, t][rule], sorted({t for _, t in december}))}
     result = {"gates": gates(pilot, outcomes["current"]), "break_even": break_even(pilot, numbers),
               "divergence": divergence(pilot, outcomes), "shifts": shifts(pilot, outcomes),
-              "kept_edits": kept_edits(pilot, outcomes), "clashes": clashes(pilot), "replicate": replicate(pilot, outcomes), "regrade": regraded}
+              "kept_edits": kept_edits(pilot, outcomes), "clashes": clashes(pilot), "replicate": replicate(pilot, outcomes), "regrade": regraded, "recurrence": recurrence(pilot, outcomes)}
     if args.json:
         print(json.dumps(result, indent=1))
         return
@@ -224,7 +241,7 @@ def main():
         marks = ["/".join(str(int(v)) for v in r[key]) for key in ("clean_apply", "test_only", "rejected_files")]
         print(f"{r['task']} | {marks[0]} | {marks[1]} | {r['returned_round']} of {r['rounds']} | "
               f"{r['chosen']} ({', '.join(f'{s:g}' for s in r['judge_scores'])}) | {marks[2]}")
-    for name in ("shifts", "kept_edits", "clashes", "replicate", "regrade"):
+    for name in ("shifts", "kept_edits", "clashes", "replicate", "regrade", "recurrence"):
         print(f"\n{name}\n{json.dumps(result[name], indent=1)}")
 
 
