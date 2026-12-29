@@ -135,10 +135,10 @@ def load_december():
     with gzip.open(analysis.ROOT / "results/2026-12-haiku-check/results.jsonl.gz", "rt", encoding="utf-8") as lines:
         for row in map(json.loads, lines):
             if isinstance(row.get("resolved"), bool) and not row.get("error"):
-                current = row["resolved"]
+                current, applied = row["resolved"], bool(row["eval"]["patch_applied"])
+                complete = not row["eval"]["report"]["PASS_TO_PASS"]["missing"]
                 december[row["team"].split(":")[0], row["task_id"]] = {
-                    "current": current, "first": current and bool(row["eval"]["patch_applied"]),
-                    "missing": current and not row["eval"]["report"]["PASS_TO_PASS"]["missing"]}
+                    "current": current, "first": current and applied, "missing": current and complete, "both": current and applied and complete}
     return december
 
 
@@ -146,9 +146,10 @@ def regrade(verdicts, tasks):
     """What the grading rule changes in one run: verdicts per arm, and each team's difference from solo.
 
     "missing" is SWE-bench-Live's rule since 2026-11-22 (its commit e61795f): a listed regression test without a result fails.
+    "both" adds that condition to "first".
     """
     out = {"issues": len(tasks), "resolved": {}, "verdicts_changed": {}, "teams": {}}
-    rules = ("first", "current", "missing")
+    rules = ("first", "current", "missing", "both")
     for rule in rules:
         out["resolved"][rule] = [sum(verdicts(rule, arm, t) for t in tasks) for arm in analysis.ARMS]
     changed = {arm: [t for t in tasks if verdicts("first", arm, t) != verdicts("current", arm, t)] for arm in analysis.ARMS}
