@@ -10,6 +10,8 @@ Run `tectonic paper.tex` in this directory. The conference style and bibliograph
 
 Run `python3 -B submissions/iclr2027/paired_reanalysis.py` from the repository root for issue-level grading transitions and bounds on the effect of returning a later patch. The [research notes](research.md) include the source comparisons and the historical record check.
 
+Run `python3 -B submissions/iclr2027/review_followup.py` for three questions raised in review: what a blocking gate or the visible test suite would have stopped, what review costs per issue over solo, and where each differing issue diverged. These analyses are exploratory.
+
 To replay the conflicts on the rejected file paths, run the following command from the repository root. It reads the pinned dataset and retrieves base file contents by commit from GitHub. The replay applies patches in temporary directories.
 
 ```sh
