@@ -17,6 +17,9 @@ From the repository root, run:
 5. Of the submissions only the benchmark's rule credits, how many kept edits in a file the hidden tests also change?
 6. How often does solo disagree with itself? December reran solo with the same model, CLI version and prompts. Two
    reference fixes also changed validity in between, so grading drift is part of what this counts.
+7. Does the grading rule move the December rerun the same way? Its reviewer and judge were the visible test suite, and
+   its issues are nearly October's, so it is a second run, not an independent sample. The suite check's name-matching
+   flaw, fixed since, changed what the teams were told, not how the hidden tests graded a patch.
 
 All are exploratory: they were chosen after the results. Standard library only; no model is called.
 """
@@ -125,13 +128,42 @@ def kept_edits(pilot, outcomes):
     return {"credited_only_by_test_only": credited, "kept_an_edit_in_a_hidden_test_file": kept}
 
 
-def replicate(pilot, outcomes):
-    """October solo against December solo on the issues both runs graded."""
+def load_december():
+    """The December rerun's verdicts under both rules by (arm, task). Its reviewer and judge were the visible test suite."""
     december = {}
     with gzip.open(analysis.ROOT / "results/2026-12-haiku-check/results.jsonl.gz", "rt", encoding="utf-8") as lines:
         for row in map(json.loads, lines):
             if isinstance(row.get("resolved"), bool) and not row.get("error"):
-                december[row["team"].split(":")[0], row["task_id"]] = row["resolved"]
+                current = row["resolved"]
+                december[row["team"].split(":")[0], row["task_id"]] = {
+                    "current": current, "first": current and bool(row["eval"]["patch_applied"])}
+    return december
+
+
+def regrade(verdicts, tasks):
+    """What the grading rule changes in one run: verdicts per arm, and each team's difference from solo."""
+    out = {"issues": len(tasks), "resolved": {}, "verdicts_changed": {}, "teams": {}}
+    for rule in ("first", "current"):
+        out["resolved"][rule] = [sum(verdicts(rule, arm, t) for t in tasks) for arm in analysis.ARMS]
+    changed = {arm: [t for t in tasks if verdicts("first", arm, t) != verdicts("current", arm, t)] for arm in analysis.ARMS}
+    out["verdicts_changed"] = {arm: len(ids) for arm, ids in changed.items()}
+    out["issues_changed"] = len(set().union(*changed.values()))
+    for team in analysis.TEAMS:
+        diff = {rule: [verdicts(rule, team, t) - verdicts(rule, "solo", t) for t in tasks] for rule in ("first", "current")}
+        move = [after - before for before, after in zip(diff["first"], diff["current"])]
+        up, down = move.count(1), move.count(-1)
+        assert up + down + move.count(0) == len(tasks)
+        out["teams"][team] = {
+            "wins_losses": {rule: [d.count(1), d.count(-1)] for rule, d in diff.items()}, "up": up, "down": down,
+            "tango95_pts": {rule: [100 * x for x in analysis.tango_interval(d.count(1), d.count(-1), len(tasks))] for rule, d in diff.items()},
+            "shift_pts": 100 * (up - down) / len(tasks),
+            "shift_tango95_pts": [100 * x for x in analysis.tango_interval(up, down, len(tasks))]}
+    return out
+
+
+def replicate(pilot, outcomes):
+    """October solo against December solo on the issues both runs graded."""
+    december = {key: value["current"] for key, value in load_december().items()}
     shared = [t for t in pilot["tasks"] if ("solo", t) in december]
     changed = [t for t in shared if december["solo", t] != outcomes["current"]["solo"][t]]
     noise, power = len(changed) / len(shared), analysis.McNemarPower(1000)
@@ -150,9 +182,12 @@ def main():
     pilot = analysis.load_pilot()
     outcomes = analysis.derive(pilot, analysis.load_labels())["res"]
     numbers = json.loads((analysis.HERE / "numbers.json").read_text(encoding="utf-8"))
+    december = load_december()
+    regraded = {"october": regrade(lambda rule, arm, t: outcomes[rule][arm][t], pilot["tasks"]),
+                "december": regrade(lambda rule, arm, t: december[arm, t][rule], sorted({t for _, t in december}))}
     result = {"gates": gates(pilot, outcomes["current"]), "break_even": break_even(pilot, numbers),
               "divergence": divergence(pilot, outcomes), "shifts": shifts(pilot, outcomes),
-              "kept_edits": kept_edits(pilot, outcomes), "replicate": replicate(pilot, outcomes)}
+              "kept_edits": kept_edits(pilot, outcomes), "replicate": replicate(pilot, outcomes), "regrade": regraded}
     if args.json:
         print(json.dumps(result, indent=1))
         return
@@ -172,7 +207,7 @@ def main():
         marks = ["/".join(str(int(v)) for v in r[key]) for key in ("clean_apply", "test_only", "rejected_files")]
         print(f"{r['task']} | {marks[0]} | {marks[1]} | {r['returned_round']} of {r['rounds']} | "
               f"{r['chosen']} ({', '.join(f'{s:g}' for s in r['judge_scores'])}) | {marks[2]}")
-    for name in ("shifts", "kept_edits", "replicate"):
+    for name in ("shifts", "kept_edits", "replicate", "regrade"):
         print(f"\n{name}\n{json.dumps(result[name], indent=1)}")
 
 
