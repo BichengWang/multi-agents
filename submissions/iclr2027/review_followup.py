@@ -20,6 +20,7 @@ From the repository root, run:
 7. Does the grading rule move the December rerun the same way? Its reviewer and judge were the visible test suite, and
    its issues are nearly October's, so it is a second run, not an independent sample. The suite check's name-matching
    flaw, fixed since, changed what the teams were told, not how the hidden tests graded a patch.
+8. What do both runs score under SWE-bench-Live's rule since 2026-11-22, which also fails a missing regression result?
 
 All are exploratory: they were chosen after the results. Standard library only; no model is called.
 """
@@ -129,27 +130,32 @@ def kept_edits(pilot, outcomes):
 
 
 def load_december():
-    """The December rerun's verdicts under both rules by (arm, task). Its reviewer and judge were the visible test suite."""
+    """The December rerun's verdicts by (arm, task) and rule. Its reviewer and judge were the visible test suite."""
     december = {}
     with gzip.open(analysis.ROOT / "results/2026-12-haiku-check/results.jsonl.gz", "rt", encoding="utf-8") as lines:
         for row in map(json.loads, lines):
             if isinstance(row.get("resolved"), bool) and not row.get("error"):
                 current = row["resolved"]
                 december[row["team"].split(":")[0], row["task_id"]] = {
-                    "current": current, "first": current and bool(row["eval"]["patch_applied"])}
+                    "current": current, "first": current and bool(row["eval"]["patch_applied"]),
+                    "missing": current and not row["eval"]["report"]["PASS_TO_PASS"]["missing"]}
     return december
 
 
 def regrade(verdicts, tasks):
-    """What the grading rule changes in one run: verdicts per arm, and each team's difference from solo."""
+    """What the grading rule changes in one run: verdicts per arm, and each team's difference from solo.
+
+    "missing" is SWE-bench-Live's rule since 2026-11-22 (its commit e61795f): a listed regression test without a result fails.
+    """
     out = {"issues": len(tasks), "resolved": {}, "verdicts_changed": {}, "teams": {}}
-    for rule in ("first", "current"):
+    rules = ("first", "current", "missing")
+    for rule in rules:
         out["resolved"][rule] = [sum(verdicts(rule, arm, t) for t in tasks) for arm in analysis.ARMS]
     changed = {arm: [t for t in tasks if verdicts("first", arm, t) != verdicts("current", arm, t)] for arm in analysis.ARMS}
     out["verdicts_changed"] = {arm: len(ids) for arm, ids in changed.items()}
     out["issues_changed"] = len(set().union(*changed.values()))
     for team in analysis.TEAMS:
-        diff = {rule: [verdicts(rule, team, t) - verdicts(rule, "solo", t) for t in tasks] for rule in ("first", "current")}
+        diff = {rule: [verdicts(rule, team, t) - verdicts(rule, "solo", t) for t in tasks] for rule in rules}
         move = [after - before for before, after in zip(diff["first"], diff["current"])]
         up, down = move.count(1), move.count(-1)
         assert up + down + move.count(0) == len(tasks)
@@ -159,6 +165,16 @@ def regrade(verdicts, tasks):
             "shift_pts": 100 * (up - down) / len(tasks),
             "shift_tango95_pts": [100 * x for x in analysis.tango_interval(up, down, len(tasks))]}
     return out
+
+
+def clashes(pilot):
+    """October submissions with rejected edits, and those where the submission creates a file the hidden tests create too."""
+    rejected = new_file = 0
+    for arm in analysis.ARMS:
+        for record in pilot["final"][arm].values():
+            rejected += bool(record["eval"]["patch_rejected_files"])
+            new_file += "already exists in working directory" in record["eval"]["apply_log"]
+    return {"with_rejected_edits": rejected, "with_a_new_file_clash": new_file}
 
 
 def replicate(pilot, outcomes):
@@ -187,7 +203,7 @@ def main():
                 "december": regrade(lambda rule, arm, t: december[arm, t][rule], sorted({t for _, t in december}))}
     result = {"gates": gates(pilot, outcomes["current"]), "break_even": break_even(pilot, numbers),
               "divergence": divergence(pilot, outcomes), "shifts": shifts(pilot, outcomes),
-              "kept_edits": kept_edits(pilot, outcomes), "replicate": replicate(pilot, outcomes), "regrade": regraded}
+              "kept_edits": kept_edits(pilot, outcomes), "clashes": clashes(pilot), "replicate": replicate(pilot, outcomes), "regrade": regraded}
     if args.json:
         print(json.dumps(result, indent=1))
         return
@@ -207,7 +223,7 @@ def main():
         marks = ["/".join(str(int(v)) for v in r[key]) for key in ("clean_apply", "test_only", "rejected_files")]
         print(f"{r['task']} | {marks[0]} | {marks[1]} | {r['returned_round']} of {r['rounds']} | "
               f"{r['chosen']} ({', '.join(f'{s:g}' for s in r['judge_scores'])}) | {marks[2]}")
-    for name in ("shifts", "kept_edits", "replicate", "regrade"):
+    for name in ("shifts", "kept_edits", "clashes", "replicate", "regrade"):
         print(f"\n{name}\n{json.dumps(result[name], indent=1)}")
 
 
