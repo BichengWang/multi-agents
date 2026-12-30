@@ -66,7 +66,7 @@ Newest-task and per-month figures were measured on the pinned parquet files, not
 ## Official grading
 
 `evaluate.py` ports `evaluation/evaluation.py` of microsoft/SWE-bench-Live at commit
-`62d02936a0726fbf4597b05bd07b09fb99eddae6` plus `apply_patch` of RepoLaunch at
+`f04ca5c17493fea076b3ae0eee7d21916c074bda` (2026-11-24) plus `apply_patch` of RepoLaunch at
 `099857f37e87e7bf09a2baa1c78809518c485c53` (both MIT):
 
 1. In a fresh sandbox of the instance image, apply `test_patch`, then the candidate patch, with
@@ -76,8 +76,8 @@ Newest-task and per-month figures were measured on the pinned parquet files, not
 3. The test log is the output of `print_cmds`. For rows without them (Python), upstream runs the
    tests as `bash run_test.sh > testlog.out 2>&1` and prints `testlog.out`; so do we.
 4. The log is parsed with the row's `log_parser` script (`pytest` selects the built-in parser).
-5. **Resolved** iff no `PASS_TO_PASS` test failed, no `FAIL_TO_PASS` test failed, every
-   `FAIL_TO_PASS` test passed, and the candidate patch applied, apart from hunks rejected in files
+5. **Resolved** iff every `PASS_TO_PASS` test has a result and none failed, no `FAIL_TO_PASS` test
+   failed, every `FAIL_TO_PASS` test passed, and the candidate patch applied, apart from hunks rejected in files
    the hidden test patch changes. Status matching is upstream's: `"pass" in status.lower()` etc.
 
 Deviations from upstream:
@@ -101,11 +101,16 @@ Deviations from upstream:
 - Parser scripts come from the dataset and are executed in an isolated Python subprocess on the
   host (`python -I`, empty environment, 120 s limit), not in the sandbox, because not every instance
   image has Python and because no API key may be reachable by dataset-supplied code.
-- Upstream quirk kept for comparability: a `PASS_TO_PASS` test that never appears in the log does
-  not fail the instance. It is recorded as `pass_to_pass_missing` in every result so you can audit
-  it.
 - A hung test run (150 min, upstream's limit) counts as unresolved with `timed_out: true`. A broken
   parser or sandbox failure is an *errored* pair, excluded from statistics and retried on resume.
+
+The rule changed upstream on 2026-11-22: before that, a `PASS_TO_PASS` test that never appeared in
+the log did not fail the instance. The October and December 2026 runs were graded under the older
+rule (`62d02936a0726fbf4597b05bd07b09fb99eddae6`), and their records have no `eval.grader` field;
+every new record carries the upstream commit there. Do not resume a run or reuse a `gold.jsonl`
+across the change: start a new `--out` directory and validate the gold patches again.
+[`review_followup.py`](../../submissions/iclr2027/review_followup.py) gives both runs' scores under
+the current rule.
 
 Upstream recommends validating instances with the gold patch before benchmarking: tests rot, and
 results should use only instances whose reference patch resolves on your machine and day.
