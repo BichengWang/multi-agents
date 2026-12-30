@@ -1,7 +1,7 @@
 """Hidden-test grading with SWE-bench-Live's official logic.
 
 Ported (not re-invented) from ``evaluation/evaluation.py`` in microsoft/SWE-bench-Live at commit
-``62d02936a0726fbf4597b05bd07b09fb99eddae6`` and the ``apply_patch`` / ``run_parser`` helpers of
+``f04ca5c17493fea076b3ae0eee7d21916c074bda`` (2026-11-24) and the ``apply_patch`` / ``run_parser`` helpers of
 microsoft/RepoLaunch at ``099857f37e87e7bf09a2baa1c78809518c485c53`` (both MIT). The official script
 drives a Docker daemon through RepoLaunch; here the container steps run through the sandbox backend
 (a Modal sandbox or a local Docker container started from the same instance image), and the logic
@@ -14,8 +14,8 @@ that grades test results is the same, with patch application checked separately:
    tests run as ``bash run_test.sh > testlog.out 2>&1`` and the log is ``cat testlog.out``);
 4. parse the log into ``{test: pass|fail|skip}`` with the instance's ``log_parser`` script (or the
    built-in pytest parser for ``pytest``);
-5. resolved iff no ``PASS_TO_PASS`` test failed, no ``FAIL_TO_PASS`` test failed, every
-   ``FAIL_TO_PASS`` test passed, and the candidate patch applied, except for hunks rejected in
+5. resolved iff every ``PASS_TO_PASS`` test has a result and none failed, no ``FAIL_TO_PASS`` test
+   failed, every ``FAIL_TO_PASS`` test passed, and the candidate patch applied, except for hunks rejected in
    files the hidden test patch changes (those files belong to the hidden tests). Hidden-test-patch
    failure or missing apply status is a grading error; any other rejected hunk is unresolved even
    if the tests pass.
@@ -43,6 +43,11 @@ from agent.teams.types import ExecResult
 
 from .dataset import BenchTask, GradingSpec
 from .sandbox import SandboxBackend, SandboxExecTimeout, SandboxWorkspace
+
+# The upstream commit whose verdict `grade` ports. Every record carries it, because upstream changes
+# its rule: records without the field were graded at 62d0293, where a missing PASS_TO_PASS test
+# did not fail the instance.
+UPSTREAM_COMMIT = "f04ca5c17493fea076b3ae0eee7d21916c074bda"
 
 # Upstream per-command timeout is 150 minutes.
 TEST_TIMEOUT_S = 150 * 60
@@ -80,20 +85,50 @@ class _TestStatus(Enum):
     SKIPPED = "SKIPPED"
     ERROR = "ERROR"
     XFAIL = "XFAIL"
+    XPASS = "XPASS"
 
 
 def parse_log_pytest(log: str) -> dict[str, str]:
-    """Upstream ``parse_log_pytest`` (copied from SWE-bench's constants)."""
+    """Upstream ``parse_log_pytest``: ``{node id: status word}`` from the short test summary."""
     status: dict[str, str] = {}
     for line in log.split("\n"):
         if any(line.startswith(x.value) for x in _TestStatus):
-            if line.startswith(_TestStatus.FAILED.value):
-                line = line.replace(" - ", " ")
-            parts = line.split()
-            if len(parts) <= 1:
+            word, _, rest = line.partition(" ")
+            test_id = _pytest_node_id(rest)
+            # "SKIPPED [N] path:line: reason" is a summary line; [N] is not a test.
+            if not test_id or (word == "SKIPPED" and re.fullmatch(r"\[\d+\]", test_id)):
                 continue
-            status[parts[1]] = parts[0]
+            status[test_id] = word
     return status
+
+
+def _pytest_node_id(rest: str) -> str:
+    """The node id at the start of a summary line, after the status word. It ends at the first
+    whitespace outside its ``[...]`` parameters, which may contain spaces and `` - ``. If the
+    brackets never balance, the first token."""
+    rest = rest.strip()
+    depth = 0
+    for i, ch in enumerate(rest):
+        if ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth = max(depth - 1, 0)
+        elif ch.isspace() and depth == 0:
+            return rest[:i]
+    return rest if depth == 0 or not rest else rest.split()[0]
+
+
+def _resolve_test_case(case: str, status: dict[str, str]) -> Optional[str]:
+    """Upstream ``resolve_test_case``: the key in ``status`` for the expected id ``case``. Datasets
+    built with the older parser list ids cut at the first space inside ``[...]``; such an id matches
+    the full ids it starts if they all have the same status."""
+    if case in status:
+        return case
+    if case.count("[") > case.count("]"):
+        matches = [k for k in status if k.split(maxsplit=1)[0] == case]
+        if matches and len({status[k] for k in matches}) == 1:
+            return matches[0]
+    return None
 
 
 def default_pytest_parser(log: str) -> dict[str, str]:
@@ -138,7 +173,7 @@ class GradeReport:
     fail_to_pass_failure: list[str] = field(default_factory=list)
     pass_to_pass_success: list[str] = field(default_factory=list)
     pass_to_pass_failure: list[str] = field(default_factory=list)
-    # Not part of upstream's verdict: expected tests that never appeared in the parsed log.
+    # Expected tests that never appeared in the parsed log. Either kind fails the instance.
     fail_to_pass_missing: list[str] = field(default_factory=list)
     pass_to_pass_missing: list[str] = field(default_factory=list)
 
@@ -162,23 +197,31 @@ def grade(
     status: dict[str, str], fail_to_pass: tuple[str, ...], pass_to_pass: tuple[str, ...]
 ) -> GradeReport:
     """Upstream ``run_instance`` verdict over a parsed ``{test: status}`` map."""
-    passed = {t for t, s in status.items() if "pass" in s.lower()}
-    failed = {t for t, s in status.items() if "fail" in s.lower()}
     f2p, p2p = set(fail_to_pass), set(pass_to_pass)
-    f2p_ok, f2p_bad = f2p & passed, f2p & failed
-    p2p_ok, p2p_bad = p2p & passed, p2p & failed
-    all_f2p_pass = f2p <= f2p_ok or len(f2p_ok) == len(f2p)
-    resolved = not p2p_bad and not f2p_bad and all_f2p_pass
-    seen = set(status)
-    return GradeReport(
-        resolved=resolved,
-        fail_to_pass_success=sorted(f2p_ok),
-        fail_to_pass_failure=sorted(f2p_bad),
-        pass_to_pass_success=sorted(p2p_ok),
-        pass_to_pass_failure=sorted(p2p_bad),
-        fail_to_pass_missing=sorted(f2p - seen),
-        pass_to_pass_missing=sorted(p2p - seen),
+    keys = {t: _resolve_test_case(t, status) for t in f2p | p2p}
+
+    def having(tests: set[str], word: str) -> list[str]:
+        return sorted(t for t in tests if (k := keys[t]) is not None and word in status[k].lower())
+
+    def missing(tests: set[str]) -> list[str]:
+        return sorted(t for t in tests if keys[t] is None)
+
+    report = GradeReport(
+        resolved=False,
+        fail_to_pass_success=having(f2p, "pass"),
+        fail_to_pass_failure=having(f2p, "fail"),
+        pass_to_pass_success=having(p2p, "pass"),
+        pass_to_pass_failure=having(p2p, "fail"),
+        fail_to_pass_missing=missing(f2p),
+        pass_to_pass_missing=missing(p2p),
     )
+    report.resolved = (
+        not report.pass_to_pass_missing
+        and not report.pass_to_pass_failure
+        and not report.fail_to_pass_failure
+        and len(report.fail_to_pass_success) == len(f2p)
+    )
+    return report
 
 
 def build_eval_script(
@@ -248,6 +291,7 @@ class EvalResult:
     def to_json(self) -> dict[str, Any]:
         return {
             "resolved": self.resolved,
+            "grader": UPSTREAM_COMMIT,
             "empty_patch": self.empty_patch,
             "timed_out": self.timed_out,
             "test_patch_applied": self.test_patch_applied,

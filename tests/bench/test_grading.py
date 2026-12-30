@@ -39,7 +39,7 @@ def test_pytest_parser_normalises_statuses_like_upstream():
     raw = parse_log_pytest(PYTEST_LOG)
     assert raw["tests/test_a.py::test_one"] == "PASSED"
     assert raw["tests/test_a.py::test_regression"] == "FAILED"  # " - message" stripped first
-    assert "[1]" in raw  # upstream quirk: "SKIPPED [1] ..." keys on the second token
+    assert "[1]" not in raw  # "SKIPPED [1] path:line: reason" names no test
     status = default_pytest_parser(PYTEST_LOG)
     assert status["tests/test_a.py::test_one"] == "pass"
     assert status["tests/test_a.py::test_two[param-1]"] == "pass"
@@ -66,13 +66,29 @@ def test_grade_follows_the_upstream_verdict():
     f2p_missing = grade({"f1": "pass", "p1": "pass"}, ("f1", "f2"), ("p1",))
     assert not f2p_missing.resolved and f2p_missing.fail_to_pass_missing == ["f2"]
 
-    # Upstream quirk, kept for comparability and surfaced separately: a vanished pass-to-pass
-    # test does not fail the instance.
+    # Since 2026-11-22 neither is a pass-to-pass test that never shows up.
     p2p_missing = grade({"f1": "pass", "f2": "pass"}, ("f1", "f2"), ("p1",))
-    assert p2p_missing.resolved and p2p_missing.pass_to_pass_missing == ["p1"]
+    assert not p2p_missing.resolved and p2p_missing.pass_to_pass_missing == ["p1"]
 
     payload = ok.to_json()
     assert payload["resolved"] is True and payload["FAIL_TO_PASS"]["success"] == ["f1", "f2"]
+
+
+def test_pytest_ids_with_spaces_match_full_and_truncated_names():
+    log = (
+        "PASSED t.py::test_unparse[a - b-a - b]\n"
+        "FAILED t.py::test_x[1 2] - assert 1 == 2\n"
+        "XPASS t.py::test_y was expected to fail\n"
+        "PASSED t.py::test_z[one a]\nFAILED t.py::test_z[one b] - boom\n"
+    )
+    status = default_pytest_parser(log)
+    assert status["t.py::test_unparse[a - b-a - b]"] == "pass"
+    assert status["t.py::test_x[1 2]"] == "fail"
+    assert status["t.py::test_y"] == "pass"
+    # Datasets built with the older parser list the id cut at its first space.
+    assert grade(status, ("t.py::test_unparse[a",), ()).resolved
+    # A cut id that stands for tests with different results has no result.
+    assert grade(status, (), ("t.py::test_z[one",)).pass_to_pass_missing == ["t.py::test_z[one"]
 
 
 def fixture_task(task_id):
